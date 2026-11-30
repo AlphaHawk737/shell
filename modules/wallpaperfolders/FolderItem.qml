@@ -1,5 +1,6 @@
 import QtQuick
 import Caelestia.Config
+import Caelestia.Multimedia
 import qs.components
 import qs.components.containers
 import qs.components.effects
@@ -32,7 +33,7 @@ Item {
         anchors.margins: Tokens.padding.small
         spacing: Tokens.spacing.medium
 
-        StyledClippingRect {
+        ClipRect {
             id: thumb
 
             anchors.verticalCenter: parent.verticalCenter
@@ -42,13 +43,13 @@ Item {
             implicitWidth: parent.height - Tokens.padding.small * 2
             implicitHeight: implicitWidth
 
-            CachingImage {
+            Visual {
                 id: img
 
                 anchors.fill: parent
-                path: root.previewPath
-                sourceSize: Qt.size(thumb.implicitWidth * 2, thumb.implicitHeight * 2)
-                opacity: status === Image.Ready ? 1 : 0
+                source: Qt.url(root.previewPath)
+                animate: false
+                opacity: ready ? 1 : 0
 
                 Behavior on opacity {
                     Anim {
