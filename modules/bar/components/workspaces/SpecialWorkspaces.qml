@@ -166,9 +166,7 @@ Item {
             ws: modelData
             monitor: root.monitor
             offMonitorColour: Colours.palette.m3outline
-            displayType: Config.bar.workspaces.specialDisplayType
             showWindows: Config.bar.workspaces.showWindowsOnSpecialWorkspaces
-            iconRules: GlobalConfig.bar.workspaces.specialWorkspaceIcons
         }
 
         Behavior on y {
