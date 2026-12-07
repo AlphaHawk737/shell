@@ -15,7 +15,8 @@ Item {
 
     required property HyprlandMonitor monitor
 
-    readonly property int activeSpecialId: monitor?.lastIpcObject.specialWorkspace?.id ?? 0
+    readonly property string activeSpecialName: monitor?.lastIpcObject.specialWorkspace?.name ?? ""
+    readonly property int activeSpecialId: Hypr.workspaces.values.find(w => w.name === activeSpecialName)?.id ?? 0
     readonly property var wsIds: {
         const allMonitors = !Config.bar.workspaces.perMonitor;
         return Hypr.workspaces.values.filter(w => w.name.startsWith("special:") && (allMonitors || w.monitor === root.monitor)).map(w => w.id);
@@ -167,6 +168,8 @@ Item {
             monitor: root.monitor
             offMonitorColour: Colours.palette.m3outline
             showWindows: Config.bar.workspaces.showWindowsOnSpecialWorkspaces
+            special: true
+            iconRules: GlobalConfig.bar.workspaces.specialWorkspaceIcons
         }
 
         Behavior on y {

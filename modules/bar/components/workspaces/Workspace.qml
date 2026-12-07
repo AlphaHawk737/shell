@@ -20,6 +20,8 @@ Item {
     required property HyprlandMonitor monitor
 
     required property bool showWindows
+    property bool special: false
+    property var iconRules
     property string activeLabel
     property string occupiedLabel
     property string label
@@ -28,6 +30,7 @@ Item {
     readonly property bool isOccupied: toplevels.length > 0
     readonly property bool hasWindows: isOccupied && showWindows && Config.bar.workspaces.maxWindowIcons > 0
     readonly property bool focused: activeWsId === ws
+    readonly property string specialIcon: special ? Icons.matchIconRuleList(Hypr.trimWsName(Hypr.workspaces.values.find(w => w.id === ws)?.name ?? ""), iconRules) : ""
 
     property color offMonitorColour: Colours.palette.m3outlineVariant
     readonly property bool onOtherMonitor: {
@@ -104,6 +107,26 @@ Item {
         }
     }
 
+    Component {
+        id: specialComponent
+
+        Item {
+            readonly property real size: Tokens.sizes.bar.innerWidth - Tokens.padding.small
+
+            implicitWidth: size
+            implicitHeight: size
+
+            MaterialIcon {
+                anchors.centerIn: parent
+                fill: 1
+                grade: 25
+                fontStyle: Tokens.font.icon.medium
+                text: root.specialIcon
+                color: Colours.palette.m3onSurface
+            }
+        }
+    }
+
     ColumnLayout {
         id: layout
 
@@ -116,7 +139,7 @@ Item {
             Layout.alignment: Qt.AlignHCenter | Qt.AlignTop
             Layout.preferredHeight: Tokens.sizes.bar.innerWidth - Tokens.padding.small
             visible: !root.hasWindows
-            sourceComponent: textComponent
+            sourceComponent: root.specialIcon ? specialComponent : textComponent
         }
 
         Loader {
