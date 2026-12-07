@@ -17,11 +17,12 @@ Item {
 
     readonly property string activeSpecialName: monitor?.lastIpcObject.specialWorkspace?.name ?? ""
     readonly property int activeSpecialId: Hypr.workspaces.values.find(w => w.name === activeSpecialName)?.id ?? 0
-    readonly property var wsIds: {
+    readonly property var wsList: {
         const allMonitors = !Config.bar.workspaces.perMonitor;
-        return Hypr.workspaces.values.filter(w => w.name.startsWith("special:") && (allMonitors || w.monitor === root.monitor)).map(w => w.id);
+        return Hypr.workspaces.values.filter(w => w.name.startsWith("special:") && (allMonitors || w.monitor === root.monitor));
     }
-    readonly property int activeIdx: wsIds.indexOf(activeSpecialId)
+    readonly property var wsIds: wsList.map(w => w.id)
+    readonly property int activeIdx: wsList.findIndex(w => w.name === activeSpecialName)
     readonly property real maxViewY: Math.max(0, view.contentHeight - height)
 
     readonly property Workspace activeWs: {
@@ -169,6 +170,8 @@ Item {
             offMonitorColour: Colours.palette.m3outline
             showWindows: Config.bar.workspaces.showWindowsOnSpecialWorkspaces
             special: true
+            specialName: root.wsList[index]?.name ?? ""
+            activeWsName: root.activeSpecialName
             iconRules: GlobalConfig.bar.workspaces.specialWorkspaceIcons
         }
 
