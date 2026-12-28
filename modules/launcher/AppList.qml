@@ -68,18 +68,18 @@ StyledListView {
         hoverEnabled: true
 
         onWheel: event => {
-            let delta = event.angleDelta.y
+            let delta = event.angleDelta.y;
             if (delta === 0)
-                delta = event.pixelDelta.y
+                delta = event.pixelDelta.y;
 
-            const maxY = Math.max(0, root.contentHeight - root.height)
+            const maxY = Math.max(0, root.contentHeight - root.height);
 
             root.contentY = Math.max(
                 0,
                 Math.min(maxY, root.contentY - delta * 2.0)
-            )
+            );
 
-            event.accepted = true
+            event.accepted = true;
         }
     }
     orientation: Qt.Vertical

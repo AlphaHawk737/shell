@@ -15,14 +15,12 @@ Item {
 
     required property HyprlandMonitor monitor
 
-    readonly property string activeSpecialName: monitor?.lastIpcObject.specialWorkspace?.name ?? ""
-    readonly property int activeSpecialId: Hypr.workspaces.values.find(w => w.name === activeSpecialName)?.id ?? 0
-    readonly property var wsList: {
+    readonly property string activeSpecialAddress: Hypr.specialWorkspaceFor(monitor)?.address ?? ""
+    readonly property var wsAddresses: {
         const allMonitors = !Config.bar.workspaces.perMonitor;
-        return Hypr.workspaces.values.filter(w => w.name.startsWith("special:") && (allMonitors || w.monitor === root.monitor));
+        return Hypr.workspaces.values.filter(w => Hypr.isSpecialWorkspace(w) && (allMonitors || w.monitor === root.monitor)).map(w => w.address);
     }
-    readonly property var wsIds: wsList.map(w => w.id)
-    readonly property int activeIdx: wsList.findIndex(w => w.name === activeSpecialName)
+    readonly property int activeIdx: wsAddresses.indexOf(activeSpecialAddress)
     readonly property real maxViewY: Math.max(0, view.contentHeight - height)
 
     readonly property Workspace activeWs: {
@@ -160,18 +158,16 @@ Item {
         onContentHeightChanged: root.ensureVisible()
 
         model: ScriptModel {
-            values: root.wsIds
+            values: root.wsAddresses
         }
 
         delegate: Workspace {
-            activeWsId: root.activeSpecialId
+            activeWsAddress: root.activeSpecialAddress
             ws: modelData
             monitor: root.monitor
             offMonitorColour: Colours.palette.m3outline
             showWindows: Config.bar.workspaces.showWindowsOnSpecialWorkspaces
             special: true
-            specialName: root.wsList[index]?.name ?? ""
-            activeWsName: root.activeSpecialName
             iconRules: GlobalConfig.bar.workspaces.specialWorkspaceIcons
         }
 
@@ -227,9 +223,9 @@ Item {
 
             const ws = view.itemAt(event.x, event.y - view.y) as Workspace;
             if (ws) {
-                const match = Hypr.workspaces.values.find(w => w.id === ws.ws);
+                const match = Hypr.workspaceByAddress(ws.ws);
                 if (match)
-                    Hypr.toggleSpecial(Hypr.trimWsName(match.name));
+                    Hypr.toggleSpecial(match.name);
             } else {
                 Hypr.toggleSpecial("special");
             }

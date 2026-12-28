@@ -17,11 +17,9 @@ import qs.modules.wallpaperfolders
 import qs.daemons
 
 ShellRoot {
-
-    KeybindCheatsheet{}
     id: root
 
-    settings.watchFiles: true
+    settings.watchFiles: false
 
     Component.onCompleted: {
         // Force certain singletons to load on shell init instead of lazily
@@ -48,9 +46,12 @@ ShellRoot {
     Background {}
     Drawers {}
     AreaPicker {}
+    KeybindCheatsheet {}
     WallpaperFolders {}
-    Lock {
-        id: lock
+
+    Loader {
+        active: Config.lock.enabled
+        sourceComponent: Lock {}
     }
 
     // Daemons
@@ -58,7 +59,5 @@ ShellRoot {
     BatteryMonitor {}
     GameMode {}
     IdleInhibit {}
-    IdleMonitors {
-        lock: lock
-    }
+    IdleMonitors {}
 }

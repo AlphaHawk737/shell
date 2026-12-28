@@ -13,33 +13,35 @@ import qs.utils
 Item {
     id: root
 
-    required property int modelData
+    required property var modelData
     required property int index
-    required property int activeWsId
-    required property int ws
+    required property string activeWsAddress
+    required property string ws
     required property HyprlandMonitor monitor
 
     required property bool showWindows
     property bool special: false
     property var iconRules
-    property string specialName
-    property string activeWsName
     property string activeLabel
     property string occupiedLabel
     property string label
 
-    // Special workspaces are matched by name: Hyprland no longer reports numeric workspace ids
-    readonly property list<HyprlandToplevel> toplevels: special ? Hypr.toplevels.values.filter(t => t.lastIpcObject?.workspace?.name === specialName && !Hypr.isToplevelIgnored(t, GlobalConfig.bar.workspaces.ignoredTags)) : Hypr.toplevelsForWs(ws, GlobalConfig.bar.workspaces.ignoredTags)
+    readonly property list<HyprlandToplevel> toplevels: Hypr.toplevelsForWs(ws, GlobalConfig.bar.workspaces.ignoredTags)
     readonly property bool isOccupied: toplevels.length > 0
     readonly property bool hasWindows: isOccupied && showWindows && Config.bar.workspaces.maxWindowIcons > 0
-    readonly property bool focused: special ? specialName === activeWsName : activeWsId === ws
-    readonly property string specialIcon: special ? Icons.matchIconRuleList(Hypr.trimWsName(specialName), iconRules) : ""
+    readonly property bool focused: !!ws && activeWsAddress === ws
+    readonly property string specialIcon: {
+        if (!special)
+            return "";
+        const wsObj = Hypr.workspaceByAddress(ws);
+        return wsObj ? Icons.matchIconRuleList(Hypr.trimWsName(wsObj.name), iconRules) : "";
+    }
 
     property color offMonitorColour: Colours.palette.m3outlineVariant
     readonly property bool onOtherMonitor: {
         if (Config.bar.workspaces.perMonitor)
             return false;
-        const mon = Hypr.workspaces.values.find(w => special ? w.name === specialName : w.id === ws)?.monitor;
+        const mon = Hypr.workspaceByAddress(ws)?.monitor;
         return !!(mon && mon !== monitor);
     }
     readonly property color fgColour: {
@@ -94,8 +96,8 @@ Item {
                 if (label)
                     return label;
 
-                const ws = Hypr.workspaces.values.find(w => root.special ? w.name === root.specialName : w.id === root.ws);
-                const wsName = !ws || ws.name == root.ws ? root.ws : Hypr.trimWsName(ws.name)[0];
+                const ws = Hypr.workspaceByAddress(root.ws);
+                const wsName = !ws || Number.isInteger(Number(root.ws)) ? root.ws : Hypr.trimWsName(ws.name)[0];
 
                 const capitalisation = Config.bar.workspaces.capitalisation;
                 if (capitalisation === BarWorkspaceCapitalisation.Upper)

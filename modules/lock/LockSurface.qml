@@ -20,7 +20,7 @@ WlSessionLockSurface {
     contentItem.Config.screen: screen.name
     contentItem.Tokens.screen: screen.name
 
-    color: Colours.palette.m3background
+    color: "transparent"
 
     Connections {
         function onUnlock(): void {
@@ -168,7 +168,7 @@ WlSessionLockSurface {
             blurEnabled: true
             blur: 1
             blurMax: 64
-            blurMultiplier: 2
+            blurMultiplier: 1
         }
 
         Loader {
@@ -204,7 +204,7 @@ WlSessionLockSurface {
         implicitWidth: size
         implicitHeight: size
 
-        visible: Config.lock.enabled
+        visible: !Config.lock.hidden
         rotation: 180
         scale: 0
 
