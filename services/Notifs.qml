@@ -38,6 +38,35 @@ Singleton {
         return true;
     }
 
+    function syncKeyOf(n: NotifData): string {
+        const t = n.time ? (typeof n.time.toISOString === "function" ? n.time.toISOString() : String(n.time)) : "";
+        return [t, String(n.appName || ""), String(n.appIcon || ""), String(n.summary || ""), String(n.body || "")].join("\x1f");
+    }
+
+    function dismissByKeys(keys: var): int {
+        if (!keys || typeof keys === "string" || typeof keys.length !== "number" || keys.length === 0)
+            return 0;
+
+        const counts = {};
+        for (let i = 0; i < keys.length; i++) {
+            const k = String(keys[i] || "");
+            if (!k)
+                continue;
+            counts[k] = (counts[k] || 0) + 1;
+        }
+
+        let closedCount = 0;
+        for (const notif of root.notClosed.slice()) {
+            const k = root.syncKeyOf(notif);
+            if (counts[k] > 0) {
+                counts[k]--;
+                notif.close();
+                closedCount++;
+            }
+        }
+        return closedCount;
+    }
+
     onListChanged: {
         if (loaded)
             saveTimer.restart();
@@ -152,6 +181,19 @@ Singleton {
         function clear(): void {
             for (const notif of root.list.slice())
                 notif.close();
+        }
+
+        function dismissKeys(keysJson: string): void {
+            try {
+                const parsed = JSON.parse(keysJson);
+                const keys = Array.isArray(parsed)
+                    ? parsed
+                    : (parsed && Array.isArray(parsed.keys) ? parsed.keys : (typeof parsed === "string" ? [parsed] : null));
+                if (keys)
+                    root.dismissByKeys(keys);
+            } catch (e) {
+                console.warn("Notifs.dismissKeys: invalid JSON:", e);
+            }
         }
 
         function isDndEnabled(): bool {
