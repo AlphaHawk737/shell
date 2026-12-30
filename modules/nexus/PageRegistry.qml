@@ -65,6 +65,12 @@ QtObject {
             category: "shell"
         },
         {
+            label: Tr.tr("Lock screen"),
+            icon: "lock",
+            description: Tr.tr("Wallpaper, blur, clock, privacy"),
+            category: "shell"
+        },
+        {
             label: Tr.tr("Apps"),
             icon: "apps",
             description: Tr.tr("Default apps, favourites, hidden apps"),

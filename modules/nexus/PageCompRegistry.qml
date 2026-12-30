@@ -12,6 +12,7 @@ import qs.modules.nexus.pages.apps
 import qs.modules.nexus.pages.audio
 import qs.modules.nexus.pages.bluetooth
 import qs.modules.nexus.pages.network
+import qs.modules.nexus.pages.lock
 import qs.modules.nexus.pages.panels
 import qs.modules.nexus.pages.services
 import qs.modules.nexus.pages.wallandstyle
@@ -142,6 +143,17 @@ QtObject {
                 }
                 Component {
                     BarClock {}
+                }
+            }
+        },
+        Component {
+            // Lock screen
+            StackPage {
+                Component {
+                    LockScreenPage {}
+                }
+                Component {
+                    LockNotifFilters {}
                 }
             }
         },
