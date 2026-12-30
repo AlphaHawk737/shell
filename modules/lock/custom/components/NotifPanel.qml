@@ -135,7 +135,7 @@ Item {
                 Item { Layout.preferredWidth: 4 }
 
                 Text {
-                    visible: LockNotifs.visibleCount > 0 || (Theme.showRedactedPrivateCount && LockNotifs.hiddenPrivateCount > 0)
+                    visible: LockNotifs.visibleCount > 0
                     text: "Clear"
                     Layout.alignment: Qt.AlignVCenter
                     font.family: Theme.fontFamily
@@ -327,47 +327,15 @@ Item {
                         anchors.margins: 10
                         spacing: 2
 
-                        RowLayout {
+                        Text {
                             Layout.fillWidth: true
-                            spacing: 6
-
-                            Text {
-                                Layout.fillWidth: true
-                                text: LockNotifs.hiddenPrivateCount + (LockNotifs.hiddenPrivateCount === 1
-                                    ? " private alert hidden"
-                                    : " private alerts hidden")
-                                font.family: Theme.fontFamily
-                                font.pixelSize: 11
-                                font.weight: Font.Medium
-                                color: "#FFFFFF"
-                            }
-
-                            Rectangle {
-                                width: 16
-                                height: 16
-                                radius: 8
-                                color: privDismissMouse.containsMouse ? Qt.rgba(1, 1, 1, 0.24) : "transparent"
-                                opacity: privDismissMouse.containsMouse ? 1.0 : 0.45
-                                Behavior on opacity { NumberAnimation { duration: 140 } }
-                                Behavior on color { ColorAnimation { duration: 140 } }
-
-                                Text {
-                                    anchors.centerIn: parent
-                                    text: "×"
-                                    font.family: Theme.fontFamily
-                                    font.pixelSize: 12
-                                    color: "#FFFFFF"
-                                }
-
-                                MouseArea {
-                                    id: privDismissMouse
-                                    anchors.fill: parent
-                                    anchors.margins: -3
-                                    hoverEnabled: true
-                                    cursorShape: Qt.PointingHandCursor
-                                    onClicked: LockNotifs.dismissPrivateSummary()
-                                }
-                            }
+                            text: LockNotifs.hiddenPrivateCount + (LockNotifs.hiddenPrivateCount === 1
+                                ? " private alert hidden"
+                                : " private alerts hidden")
+                            font.family: Theme.fontFamily
+                            font.pixelSize: 11
+                            font.weight: Font.Medium
+                            color: "#FFFFFF"
                         }
 
                         Text {

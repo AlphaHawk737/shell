@@ -9,6 +9,7 @@ import Caelestia.Services
 import qs.components.misc
 import qs.services
 import "custom/components"
+import "custom/services" as CustomServices
 
 Scope {
     id: root
@@ -54,6 +55,21 @@ Scope {
             return 0;
         const n = parseInt(m[1], 10);
         return m[2].toLowerCase().startsWith("min") ? n * 60 : n;
+    }
+
+    function syncNotifsToLock(): void {
+        const out = [];
+        for (const n of Notifs.notClosed) {
+            out.push({
+                time: n.time ? (typeof n.time.toISOString === "function" ? n.time.toISOString() : String(n.time)) : "",
+                appName: String(n.appName || ""),
+                appIcon: String(n.appIcon || ""),
+                summary: String(n.summary || ""),
+                body: String(n.body || ""),
+                urgency: typeof n.urgency === "number" ? n.urgency : 1
+            });
+        }
+        CustomServices.LockNotifs.setLiveNotifications(out);
     }
 
     function finishUnlock(): void {
@@ -169,10 +185,32 @@ Scope {
         }
     }
 
-    Component.onCompleted: Hypr.extras.batchRequest(["j/getoption misc:allow_session_lock_restore", "j/locked"], (allowRestore, locked) => {
-        if (allowRestore.bool && locked.locked)
-            SessionManager.lockRequested();
-    })
+    Component.onCompleted: {
+        CustomServices.LockNotifs.liveMode = true;
+        CustomServices.LockNotifs.liveActive = Qt.binding(() => lock.locked);
+        CustomServices.LockNotifs.dismissHandler = keys => {
+            Notifs.dismissByKeys(keys);
+            root.syncNotifsToLock();
+        };
+        if (lock.locked)
+            root.syncNotifsToLock();
+
+        Hypr.extras.batchRequest(["j/getoption misc:allow_session_lock_restore", "j/locked"], (allowRestore, locked) => {
+            if (allowRestore.bool && locked.locked)
+                SessionManager.lockRequested();
+        });
+    }
+
+    Connections {
+        target: Notifs
+        enabled: lock.locked
+        function onNotClosedChanged(): void {
+            root.syncNotifsToLock();
+        }
+        function onListChanged(): void {
+            root.syncNotifsToLock();
+        }
+    }
 
     WlSessionLock {
         id: lock
@@ -302,6 +340,7 @@ Scope {
             root.lastLockMessage = "";
             root.verifying = false;
             root.fprintTries = 0;
+            root.syncNotifsToLock();
             lock.locked = true;
             if (root.fprintAvailable)
                 root.restartFprint();
