@@ -1,7 +1,7 @@
 import QtQuick
 import QtQuick.Effects
-import QtQuick.Layouts
 import Quickshell
+import Quickshell.Services.Mpris
 import "../services"
 
 // Faithful SilentSDDM layout & proportions:
@@ -29,11 +29,28 @@ Item {
     property real enterBlurFactor: 0.0
     property real enterUiOpacity: 0.0
     property real enterUiShift: 10.0
-    readonly property string selectedSessionExec: sessionBadge.currentExec
+    // Pure reactive exit scalars (never imperatively animate bound MultiEffect/uiLayer properties!)
+    property real exitProgress: 0.0
+    property real exitBlur: 0.55
+    property real exitBgScale: 1.08
+    property real exitUiOpacity: 1.0
+    property real exitUiScale: 1.0
+    property real exitDimFactor: 1.0
+    property real exitBgOpacity: 1.0
+    readonly property var selectedSessionArgv: sessionBadge.currentArgv
     readonly property string selectedSessionDesktop: sessionBadge.currentDesktop
 
     signal submitPassword(string password)
     signal requestClosePreview()
+
+    function grabKeyboardFocus(): void {
+        if (root.secondaryMonitor || root.exiting)
+            return;
+        if (root.unlockedInputMode)
+            passwordPill.focusInput();
+        else
+            rootCatcher.forceActiveFocus();
+    }
 
     function wake(): void {
         if (secondaryMonitor)
@@ -41,12 +58,16 @@ Item {
         cursorHidden = false;
         if (!unlockedInputMode) {
             unlockedInputMode = true;
+            passwordPill.focusInput();
             focusDelay.restart();
         }
         idleTimer.restart();
     }
 
     function sleepToRest(): void {
+        if (secondaryMonitor)
+            return;
+        focusDelay.stop();
         unlockedInputMode = false;
         notifOpen = false;
         powerOpen = false;
@@ -60,7 +81,7 @@ Item {
     Timer {
         id: cursorHideTimer
         interval: 3000
-        running: !root.unlockedInputMode && !root.notifOpen && !root.powerOpen && !root.suspended
+        running: !root.secondaryMonitor && !root.unlockedInputMode && !root.notifOpen && !root.powerOpen && !root.suspended
         onTriggered: root.cursorHidden = true
     }
 
@@ -76,33 +97,38 @@ Item {
     }
 
     function triggerError(msg: string): void {
-        verifying = false;
         passwordPill.clear();
         passwordPill.triggerError(msg);
         idleTimer.restart();
     }
 
     function triggerLockout(seconds: int, stageLabel: string): void {
-        verifying = false;
         passwordPill.triggerLockout(seconds, stageLabel || "");
         idleTimer.stop();
     }
 
     function triggerHardLock(msg: string): void {
-        verifying = false;
         passwordPill.triggerHardLock(msg || "");
         idleTimer.stop();
     }
 
     function setVerifying(val: bool): void {
-        verifying = val;
         if (val)
+            idleTimer.stop();
+    }
+
+    onVerifyingChanged: {
+        if (verifying)
             idleTimer.stop();
     }
 
     function resetAndPlayEnter(): void {
         unlockExitAnim.stop();
+        unlockExitAnim.onFinishedCallback = null;
         lockEnterAnim.stop();
+        focusDelay.stop();
+        toastTimer.stop();
+        toastText = "";
         exiting = false;
         entering = true;
         enterPlayedForShow = false;
@@ -110,14 +136,19 @@ Item {
         enterBlurFactor = 0.0;
         enterUiOpacity = 0.0;
         enterUiShift = 10.0;
+        exitProgress = 0.0;
+        exitUiOpacity = 1.0;
+        exitUiScale = 1.0;
+        exitDimFactor = 1.0;
+        exitBgOpacity = 1.0;
         unlockedInputMode = false;
         notifOpen = false;
         powerOpen = false;
         cursorHidden = false;
         passwordPill.clear();
         idleTimer.stop();
-        // Keep bgBlurEffect declarative bindings intact (never assign blur/blurMultiplier/scale imperatively!)
         enterFallbackTimer.restart();
+        Qt.callLater(() => root.grabKeyboardFocus());
     }
 
     function playEnterNow(): void {
@@ -126,22 +157,30 @@ Item {
         enterPlayedForShow = true;
         enterFallbackTimer.stop();
         lockEnterAnim.restart();
+        root.grabKeyboardFocus();
     }
 
-    Component.onCompleted: enterFallbackTimer.restart()
+    Component.onCompleted: {
+        enterFallbackTimer.restart();
+        Qt.callLater(() => root.grabKeyboardFocus());
+    }
 
     // Wait for the compositor/GPU to present frame 1 before starting the animation clock
     Connections {
         target: root.Window.window
-        enabled: root.entering && !root.enterPlayedForShow && !root.exiting
         function onFrameSwapped(): void {
-            root.playEnterNow();
+            if (root.entering && !root.enterPlayedForShow && !root.exiting)
+                root.playEnterNow();
+        }
+        function onActiveChanged(): void {
+            if (root.Window.window && root.Window.window.active)
+                root.grabKeyboardFocus();
         }
     }
 
     Timer {
         id: enterFallbackTimer
-        interval: 80
+        interval: 220
         onTriggered: root.playEnterNow()
     }
 
@@ -150,9 +189,16 @@ Item {
             return;
         exiting = true;
         entering = false;
+        focusDelay.stop();
         enterFallbackTimer.stop();
         lockEnterAnim.stop();
         idleTimer.stop();
+        passwordPill.clear();
+        exitUiOpacity = 1.0;
+        exitUiScale = 1.0;
+        exitDimFactor = 1.0;
+        exitBgOpacity = 1.0;
+        exitProgress = 0.0;
         unlockExitAnim.onFinishedCallback = callback;
         unlockExitAnim.restart();
     }
@@ -165,7 +211,10 @@ Item {
     Timer {
         id: focusDelay
         interval: 80
-        onTriggered: passwordPill.focusInput()
+        onTriggered: {
+            if (root.unlockedInputMode && !root.secondaryMonitor && !root.exiting)
+                passwordPill.focusInput();
+        }
     }
 
     Timer {
@@ -237,20 +286,21 @@ Item {
         id: unlockExitAnim
         property var onFinishedCallback: null
         ParallelAnimation {
-            NumberAnimation { target: uiLayer; property: "opacity"; to: 0.0; duration: 420; easing.type: Easing.InCubic }
-            NumberAnimation { target: uiLayer; property: "scale"; to: 1.04; duration: 520; easing.type: Easing.InOutCubic }
-            NumberAnimation { target: dimOverlay; property: "opacity"; to: 0.0; duration: 480; easing.type: Easing.OutCubic }
-            NumberAnimation { target: bgBlurEffect; property: "blur"; to: 0.55; duration: 520; easing.type: Easing.OutCubic }
-            NumberAnimation { target: bgBlurEffect; property: "scale"; to: 1.08; duration: 680; easing.type: Easing.InOutCubic }
+            NumberAnimation { target: root; property: "exitProgress"; from: 0.0; to: 1.0; duration: 680; easing.type: Easing.InOutCubic }
+            NumberAnimation { target: root; property: "exitUiOpacity"; from: 1.0; to: 0.0; duration: 420; easing.type: Easing.InCubic }
+            NumberAnimation { target: root; property: "exitUiScale"; from: 1.0; to: 1.04; duration: 520; easing.type: Easing.InOutCubic }
+            NumberAnimation { target: root; property: "exitDimFactor"; from: 1.0; to: 0.0; duration: 480; easing.type: Easing.OutCubic }
             SequentialAnimation {
                 PauseAnimation { duration: 60 }
-                NumberAnimation { target: bgBlurEffect; property: "opacity"; to: 0.0; duration: 660; easing.type: Easing.InCubic }
+                NumberAnimation { target: root; property: "exitBgOpacity"; from: 1.0; to: 0.0; duration: 660; easing.type: Easing.InCubic }
             }
         }
         ScriptAction {
             script: {
-                if (unlockExitAnim.onFinishedCallback)
-                    unlockExitAnim.onFinishedCallback();
+                const cb = unlockExitAnim.onFinishedCallback;
+                unlockExitAnim.onFinishedCallback = null;
+                if (cb)
+                    cb();
             }
         }
     }
@@ -261,37 +311,45 @@ Item {
         color: "#0c0e12"
     }
 
-    // Lock screen background (sync decode so frame 1 is ready immediately for lockEnterAnim)
+    // Lock screen background (capped sourceSize avoids huge 4K VRAM spikes)
     Image {
         id: bgImage
         anchors.fill: parent
         source: Theme.wallpaperSource
+        sourceSize.width: Math.max(640, Math.round(root.width * (Screen.devicePixelRatio || 1)))
+        sourceSize.height: Math.max(360, Math.round(root.height * (Screen.devicePixelRatio || 1)))
         fillMode: Image.PreserveAspectCrop
         smooth: true
-        mipmap: true
+        mipmap: false
         asynchronous: false
         cache: true
         visible: false
     }
 
-    // Smooth creamy blur on Rest -> crisp 0 on Unlock (pure declarative bindings so Unlock ALWAYS clears blur!)
+    // Smooth creamy blur on Rest -> crisp 0 on Unlock (100% declarative bindings!)
     MultiEffect {
         id: bgBlurEffect
         anchors.fill: parent
         source: bgImage
         autoPaddingEnabled: false
         blurEnabled: true
-        opacity: root.entering ? root.enterProgress : 1.0
-        blur: root.unlockedInputMode
-            ? 0.0
-            : (root.entering ? Theme.blurStrength * root.enterBlurFactor : Theme.blurStrength)
+        opacity: root.exiting ? root.exitBgOpacity : (root.entering ? root.enterProgress : 1.0)
+        blur: {
+            const base = root.unlockedInputMode
+                ? 0.0
+                : (root.entering ? Theme.blurStrength * root.enterBlurFactor : Theme.blurStrength);
+            return root.exiting ? (base + (root.exitBlur - base) * root.exitProgress) : base;
+        }
         blurMax: Theme.blurMax
         blurMultiplier: root.unlockedInputMode
             ? 1.0
             : (root.entering ? (1.0 + 0.35 * root.enterBlurFactor) : 1.35)
-        scale: root.unlockedInputMode
-            ? 1.0
-            : (root.entering ? (1.0 + 0.06 * root.enterBlurFactor) : 1.06)
+        scale: {
+            const base = root.unlockedInputMode
+                ? 1.0
+                : (root.entering ? (1.0 + 0.06 * root.enterBlurFactor) : 1.06);
+            return root.exiting ? (base + (root.exitBgScale - base) * root.exitProgress) : base;
+        }
 
         Behavior on blur {
             enabled: !root.entering && !root.exiting
@@ -307,17 +365,43 @@ Item {
         }
     }
 
-    // Subtle legibility tint (0.0 on rest, 0.08 on unlock)
+    // Subtle legibility tint (0.0 -> activeDimAmount, fades cleanly on exit)
     Rectangle {
         id: dimOverlay
         anchors.fill: parent
         color: "#000000"
-        opacity: root.unlockedInputMode ? Theme.activeDimAmount : Theme.dimAmount
+        opacity: (root.unlockedInputMode ? Theme.activeDimAmount : Theme.dimAmount) * (root.exiting ? root.exitDimFactor : 1.0)
 
         Behavior on opacity {
             enabled: !root.entering && !root.exiting
             NumberAnimation { duration: 1150; easing.type: Easing.OutCubic }
         }
+    }
+
+    // Soft top & bottom edge vignette scrims so white clock/date/hint stay readable on bright wallpapers (C6)
+    Rectangle {
+        anchors.top: parent.top
+        anchors.left: parent.left
+        anchors.right: parent.right
+        height: parent.height * 0.34
+        opacity: root.exiting ? root.exitDimFactor : (root.unlockedInputMode ? 0.35 : 1.0)
+        gradient: Gradient {
+            GradientStop { position: 0.0; color: Qt.rgba(0, 0, 0, 0.38) }
+            GradientStop { position: 1.0; color: Qt.rgba(0, 0, 0, 0.0) }
+        }
+        Behavior on opacity { NumberAnimation { duration: 600; easing.type: Easing.OutCubic } }
+    }
+    Rectangle {
+        anchors.bottom: parent.bottom
+        anchors.left: parent.left
+        anchors.right: parent.right
+        height: parent.height * 0.24
+        opacity: root.exiting ? root.exitDimFactor : (root.unlockedInputMode ? 0.35 : 1.0)
+        gradient: Gradient {
+            GradientStop { position: 0.0; color: Qt.rgba(0, 0, 0, 0.0) }
+            GradientStop { position: 1.0; color: Qt.rgba(0, 0, 0, 0.34) }
+        }
+        Behavior on opacity { NumberAnimation { duration: 600; easing.type: Easing.OutCubic } }
     }
 
     // Click background to wake / close popups; auto-hide cursor after 3s stillness on Rest screen
@@ -346,6 +430,7 @@ Item {
     // Global Escape handler that always works regardless of which child has focus
     Shortcut {
         sequence: "Escape"
+        enabled: !root.secondaryMonitor && !root.exiting
         onActivated: {
             if (root.notifOpen || root.powerOpen) {
                 root.notifOpen = false;
@@ -360,23 +445,38 @@ Item {
         }
     }
 
-    // Media & brightness key passthrough (works without waking the unlock screen)
-    // In greeterMode, only brightness keys are active (no user audio/media session yet).
+    // Media & brightness key passthrough using built-in Mpris (no missing playerctl dependency!)
+    function _activeMprisPlayer(): var {
+        const list = Mpris.players.values || [];
+        for (let i = 0; i < list.length; i++) {
+            if (list[i].isPlaying)
+                return list[i];
+        }
+        return list.length > 0 ? list[0] : null;
+    }
+
     function handleMediaKey(key: int): bool {
         if (!greeterMode) {
+            const p = _activeMprisPlayer();
             if (key === Qt.Key_MediaTogglePlayPause || key === Qt.Key_MediaPlay || key === Qt.Key_MediaPause) {
-                Quickshell.execDetached(["playerctl", "play-pause"]);
-                showToast("Play / Pause");
+                if (p && p.canTogglePlaying) {
+                    p.togglePlaying();
+                    showToast(p.isPlaying ? "Paused" : "Playing");
+                }
                 return true;
             }
             if (key === Qt.Key_MediaNext) {
-                Quickshell.execDetached(["playerctl", "next"]);
-                showToast("Next track");
+                if (p && p.canGoNext) {
+                    p.next();
+                    showToast("Next track");
+                }
                 return true;
             }
             if (key === Qt.Key_MediaPrevious) {
-                Quickshell.execDetached(["playerctl", "previous"]);
-                showToast("Previous track");
+                if (p && p.canGoPrevious) {
+                    p.previous();
+                    showToast("Previous track");
+                }
                 return true;
             }
             if (key === Qt.Key_VolumeUp) {
@@ -408,12 +508,24 @@ Item {
         return false;
     }
 
-    // Key catcher on rest screen
+    // Key catcher on rest screen (handles Return/Enter explicitly + any printable wake key)
     Item {
         id: rootCatcher
         anchors.fill: parent
-        focus: !root.unlockedInputMode
+        focus: !root.unlockedInputMode && !root.secondaryMonitor
 
+        Keys.onReturnPressed: event => {
+            if (!root.unlockedInputMode && !root.exiting) {
+                root.wake();
+                event.accepted = true;
+            }
+        }
+        Keys.onEnterPressed: event => {
+            if (!root.unlockedInputMode && !root.exiting) {
+                root.wake();
+                event.accepted = true;
+            }
+        }
         Keys.onPressed: event => {
             if (event.key === Qt.Key_Escape) {
                 event.accepted = true;
@@ -423,7 +535,7 @@ Item {
                 event.accepted = true;
                 return;
             }
-            if (!root.unlockedInputMode) {
+            if (!root.unlockedInputMode && !root.exiting) {
                 root.wake();
                 event.accepted = true;
             }
@@ -433,8 +545,8 @@ Item {
     Item {
         id: uiLayer
         anchors.fill: parent
-        opacity: root.entering ? root.enterUiOpacity : 1.0
-        scale: 1.0
+        opacity: root.exiting ? root.exitUiOpacity : (root.entering ? root.enterUiOpacity : 1.0)
+        scale: root.exiting ? root.exitUiScale : 1.0
         transform: Translate {
             y: root.entering ? root.enterUiShift : 0.0
         }
@@ -581,7 +693,7 @@ Item {
                     }
 
                     SequentialAnimation on opacity {
-                        running: !root.unlockedInputMode && !root.secondaryMonitor && !root.suspended
+                        running: !root.entering && !root.exiting && !root.unlockedInputMode && !root.secondaryMonitor && !root.suspended
                         loops: Animation.Infinite
                         onRunningChanged: {
                             if (!running)
@@ -640,9 +752,12 @@ Item {
                     scale: root.unlockedInputMode ? (avatarHover.containsMouse ? 1.03 : 1.0) : 0.88
 
                     property int candidateIndex: 0
-                    readonly property string avatarSource: candidateIndex < Theme.avatarCandidates.length
-                        ? ("file://" + Theme.avatarCandidates[candidateIndex])
-                        : ""
+                    readonly property string avatarSource: {
+                        if (candidateIndex >= Theme.avatarCandidates.length)
+                            return "";
+                        const p = String(Theme.avatarCandidates[candidateIndex] || "");
+                        return p.startsWith("file://") ? p : ("file://" + p);
+                    }
 
                     Behavior on opacity { NumberAnimation { duration: 950; easing.type: Easing.OutCubic } }
                     Behavior on scale { NumberAnimation { duration: 1100; easing.type: Easing.OutQuint } }
@@ -675,7 +790,7 @@ Item {
                         }
                     }
 
-                    // Circular mask for user avatar
+                    // Circular mask for user avatar (keep layer enabled to avoid Qt 6.12 blank-mask bug on late toggle)
                     Rectangle {
                         id: avatarMask
                         anchors.fill: parent
@@ -690,9 +805,11 @@ Item {
                         anchors.fill: parent
                         anchors.margins: 2
                         source: avatarCircle.avatarSource
+                        sourceSize.width: 240
+                        sourceSize.height: 240
                         fillMode: Image.PreserveAspectCrop
                         smooth: true
-                        mipmap: true
+                        mipmap: false
                         asynchronous: true
                         visible: false
                         onStatusChanged: {
@@ -714,7 +831,7 @@ Item {
 
                 Text {
                     anchors.horizontalCenter: parent.horizontalCenter
-                    text: Theme.userName
+                    text: Theme.displayName
                     font.family: Theme.fontFamily
                     font.pixelSize: 16
                     font.weight: Font.Bold
@@ -734,9 +851,10 @@ Item {
                     id: passwordPill
                     anchors.horizontalCenter: parent.horizontalCenter
                     verifying: root.verifying
+                    exiting: root.exiting
                     fprintActive: root.fprintActive
                     suspended: root.suspended
-                    pollLeds: root.unlockedInputMode && !root.secondaryMonitor && !root.suspended
+                    pollLeds: root.unlockedInputMode && !root.secondaryMonitor && !root.suspended && !root.exiting
                     opacity: root.unlockedInputMode ? 1 : 0
 
                     transform: Translate {
@@ -750,28 +868,23 @@ Item {
                         if (root.powerOpen)
                             root.powerOpen = false;
                     }
-                    onEscapePressed: {
-                        if (root.notifOpen) {
-                            root.notifOpen = false;
-                        } else {
-                            root.sleepToRest();
-                        }
-                    }
                     onSubmitted: pwd => {
-                        root.setVerifying(true);
+                        if (root.exiting)
+                            return;
+                        idleTimer.stop();
                         root.submitPassword(pwd);
                     }
                 }
             }
 
-            // Bottom-left session indicator (auto-hidden when only 1 compositor is installed, like LayoutBadge)
+            // Bottom-left session indicator (cold-boot greeterMode ONLY, auto-hidden with <=1 compositor)
             SessionBadge {
                 id: sessionBadge
                 anchors.left: parent.left
                 anchors.bottom: parent.bottom
                 anchors.leftMargin: 50
                 anchors.bottomMargin: 50
-                active: root.unlockedInputMode && !root.secondaryMonitor && !root.suspended
+                active: root.greeterMode && root.unlockedInputMode && !root.secondaryMonitor && !root.suspended
                 opacity: root.unlockedInputMode ? 1 : 0
 
                 transform: Translate {
@@ -781,14 +894,14 @@ Item {
                 Behavior on opacity { NumberAnimation { duration: 1150; easing.type: Easing.OutCubic } }
             }
 
-            // Bottom-right Keyboard Layout switcher (auto-hidden when only 1 layout is configured)
+            // Bottom-right Keyboard Layout switcher (in-session ONLY, auto-hidden with <=1 layout)
             LayoutBadge {
                 id: layoutBadge
                 anchors.right: powerMenu.left
                 anchors.bottom: parent.bottom
                 anchors.rightMargin: 8
                 anchors.bottomMargin: 50
-                active: root.unlockedInputMode && !root.secondaryMonitor && !root.suspended
+                active: !root.greeterMode && root.unlockedInputMode && !root.secondaryMonitor && !root.suspended
                 opacity: root.unlockedInputMode ? 1 : 0
 
                 transform: Translate {
@@ -798,7 +911,7 @@ Item {
                 Behavior on opacity { NumberAnimation { duration: 1150; easing.type: Easing.OutCubic } }
             }
 
-            // Bottom-right Power Menu (faithful SilentSDDM MenuArea.Power)
+            // Bottom-right Power Menu (parent-owned open binding via signals!)
             PowerMenu {
                 id: powerMenu
                 anchors.right: parent.right
@@ -816,14 +929,19 @@ Item {
                 }
                 Behavior on opacity { NumberAnimation { duration: 1150; easing.type: Easing.OutCubic } }
 
-                onOpenChanged: {
-                    root.powerOpen = open;
-                    if (open) {
+                onToggleRequested: {
+                    root.powerOpen = !root.powerOpen;
+                    if (root.powerOpen) {
                         root.notifOpen = false;
                         idleTimer.restart();
-                        if (root.unlockedInputMode)
-                            passwordPill.focusInput();
+                    } else if (root.unlockedInputMode) {
+                        passwordPill.focusInput();
                     }
+                }
+                onCloseRequested: {
+                    root.powerOpen = false;
+                    if (root.unlockedInputMode)
+                        passwordPill.focusInput();
                 }
                 onActionTriggered: msg => root.showToast(msg)
             }
@@ -855,35 +973,35 @@ Item {
             }
         }
 
-        // === TOP-LEFT MORPHING MEDIA PILL / PANEL (mirrors top-right NotifButton!) ===
-        // Rest page: compact privacy-safe "PLAYING" pill with live equalizer (no title/artist/art)
-        // Unlock page: smoothly morphs open into full translucent media player card
+        // === TOP-LEFT MORPHING MEDIA PILL / PANEL (disabled in greeterMode; width clamped for narrow screens) ===
         MediaPanel {
             id: mediaPanel
-            visible: !root.secondaryMonitor && opacity > 0.01
-            active: !root.suspended && !root.secondaryMonitor
+            visible: !root.secondaryMonitor && !root.greeterMode && opacity > 0.01
+            active: !root.suspended && !root.secondaryMonitor && !root.greeterMode
             expanded: root.unlockedInputMode
+            maxCardWidth: Math.max(220, Math.min(356, Math.round((root.width - 96) * 0.52)))
             anchors.top: parent.top
             anchors.left: parent.left
             anchors.topMargin: 32
             anchors.leftMargin: 36
         }
 
-        // === TOP-RIGHT BATTERY INDICATOR (left of bell — or flush right when greeterMode hides bell) ===
+        // === TOP-RIGHT BATTERY INDICATOR ===
         BatteryBadge {
             id: batteryBadge
             visible: hasBattery && !root.secondaryMonitor && opacity > 0.01
             active: !root.suspended && !root.secondaryMonitor
+            pollFast: root.unlockedInputMode || isCharging
             anchors.top: parent.top
-            anchors.right: root.greeterMode ? parent.right : notifBtn.left
+            anchors.right: (root.greeterMode || !Theme.notifsEnabled) ? parent.right : notifBtn.left
             anchors.topMargin: 32
-            anchors.rightMargin: root.greeterMode ? 36 : 8
+            anchors.rightMargin: (root.greeterMode || !Theme.notifsEnabled) ? 36 : 8
         }
 
-        // === TOP-RIGHT NOTIFICATION BUTTON & DRAWER (hidden on cold boot greeterMode) ===
+        // === TOP-RIGHT NOTIFICATION BUTTON & DRAWER (hidden on cold boot greeterMode or when notifsEnabled is false) ===
         NotifButton {
             id: notifBtn
-            visible: !root.secondaryMonitor && !root.greeterMode
+            visible: !root.secondaryMonitor && !root.greeterMode && Theme.notifsEnabled
             suspended: root.suspended
             anchors.top: parent.top
             anchors.right: parent.right
@@ -900,11 +1018,12 @@ Item {
 
         NotifPanel {
             id: notifPanel
-            visible: !root.secondaryMonitor && !root.greeterMode && opacity > 0.01
+            visible: !root.secondaryMonitor && !root.greeterMode && Theme.notifsEnabled && opacity > 0.01
+            width: Math.max(220, Math.min(316, Math.round((root.width - 96) * 0.48)))
             anchors.top: notifBtn.bottom
             anchors.right: notifBtn.right
             anchors.topMargin: 8
-            open: root.notifOpen
+            open: root.notifOpen && Theme.notifsEnabled
         }
     }
 }

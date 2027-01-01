@@ -1,3 +1,5 @@
+pragma ComponentBehavior: Bound
+
 import QtQuick
 import QtQuick.Layouts
 import "../services"
@@ -22,9 +24,14 @@ Item {
     Rectangle {
         anchors.fill: parent
         radius: 10
-        color: Qt.rgba(0.055, 0.067, 0.090, root.panelOpen || mouse.containsMouse ? 0.62 : 0.42)
-        border.width: 1
-        border.color: Qt.rgba(1, 1, 1, root.panelOpen || mouse.containsMouse ? 0.34 : 0.22)
+        activeFocusOnTab: true
+        Accessible.role: Accessible.Button
+        Accessible.name: "Notifications" + (root.count > 0 ? (" (" + root.count + ")") : "")
+        Keys.onReturnPressed: root.clicked()
+        Keys.onSpacePressed: root.clicked()
+        color: Qt.rgba(0.055, 0.067, 0.090, root.panelOpen || mouse.containsMouse || activeFocus ? 0.68 : 0.58)
+        border.width: activeFocus ? 1.5 : 1
+        border.color: activeFocus ? Theme.primary : Qt.rgba(1, 1, 1, root.panelOpen || mouse.containsMouse ? 0.34 : 0.24)
         scale: mouse.pressed ? 0.94 : 1.0
 
         Behavior on color { ColorAnimation { duration: 180; easing.type: Easing.OutCubic } }

@@ -83,7 +83,13 @@ Item {
                         }
                         Text {
                             anchors.verticalCenter: parent.verticalCenter
-                            text: "PRIVACY FILTER ACTIVE"
+                            text: {
+                                if (!Theme.notifsEnabled)
+                                    return "NOTIFICATIONS DISABLED";
+                                if (Theme.hidePrivateApps && (Theme.privateApps.length > 0 || Theme.privateKeywords.length > 0))
+                                    return "PRIVACY FILTER ACTIVE";
+                                return "ALLOWLIST ONLY";
+                            }
                             font.family: Theme.monoFontFamily
                             font.pixelSize: 9
                             font.weight: Font.Medium
@@ -115,7 +121,7 @@ Item {
                     Text {
                         id: dndLbl
                         anchors.centerIn: parent
-                        text: LockNotifs.muted ? "MUTED" : "DND"
+                        text: LockNotifs.muted ? "MUTED" : "MUTE"
                         font.family: Theme.monoFontFamily
                         font.pixelSize: 9
                         font.weight: Font.Medium
@@ -233,14 +239,15 @@ Item {
                                 spacing: 6
 
                                 Text {
+                                    Layout.fillWidth: true
                                     text: modelData.app
+                                    textFormat: Text.PlainText
+                                    elide: Text.ElideRight
                                     font.family: Theme.fontFamily
                                     font.pixelSize: 10
                                     font.weight: Font.DemiBold
                                     color: modelData.critical ? Theme.error : Qt.rgba(1, 1, 1, 0.85)
                                 }
-
-                                Item { Layout.fillWidth: true }
 
                                 Text {
                                     text: modelData.time
@@ -280,6 +287,7 @@ Item {
                             Text {
                                 Layout.fillWidth: true
                                 text: modelData.summary
+                                textFormat: Text.PlainText
                                 font.family: Theme.fontFamily
                                 font.pixelSize: 12
                                 font.weight: Font.Medium
@@ -291,6 +299,7 @@ Item {
                                 visible: modelData.body.length > 0
                                 Layout.fillWidth: true
                                 text: modelData.body
+                                textFormat: Text.PlainText
                                 font.family: Theme.fontFamily
                                 font.pixelSize: 11
                                 color: Qt.rgba(1, 1, 1, 0.72)
@@ -361,18 +370,22 @@ Item {
                     }
                 }
             }
+        }
 
-            // Minimal subtle scrollbar (visible only when content overflows)
-            Rectangle {
-                id: scrollBar
-                visible: flick.contentHeight > flick.height
-                anchors.right: parent.right
-                width: 3
-                radius: 1.5
-                y: flick.height * (flick.contentY / Math.max(1, flick.contentHeight))
-                height: Math.max(24, flick.height * (flick.height / Math.max(1, flick.contentHeight)))
-                color: Qt.rgba(1, 1, 1, 0.34)
+        // Minimal subtle scrollbar pinned to the Flickable viewport (sibling, NOT inside contentItem)
+        Rectangle {
+            id: scrollBar
+            visible: flick.contentHeight > flick.height
+            anchors.right: flick.right
+            width: 3
+            radius: 1.5
+            height: Math.max(24, flick.height * (flick.height / Math.max(1, flick.contentHeight)))
+            y: {
+                const maxScroll = Math.max(1, flick.contentHeight - flick.height);
+                const frac = Math.max(0, Math.min(1, flick.contentY / maxScroll));
+                return flick.y + frac * (flick.height - height);
             }
+            color: Qt.rgba(1, 1, 1, 0.34)
         }
     }
 }

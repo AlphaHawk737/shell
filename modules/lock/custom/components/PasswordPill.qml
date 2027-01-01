@@ -1,5 +1,6 @@
+pragma ComponentBehavior: Bound
+
 import QtQuick
-import QtQuick.Layouts
 import Quickshell.Io
 import "../services"
 
@@ -12,6 +13,7 @@ Item {
 
     property string passwordText: ""
     property bool verifying: false
+    property bool exiting: false
     property bool errorState: false
     property string statusMessage: ""
     property bool capsLockOn: false
@@ -22,6 +24,7 @@ Item {
     property int lockoutSeconds: 0
     property string lockoutPrefix: ""
     property bool hardLocked: false
+    property bool _clearing: false
     readonly property bool isLockedOut: lockoutSeconds > 0 || hardLocked
 
     signal submitted(string password)
@@ -31,19 +34,22 @@ Item {
     readonly property int inputWidth: 200
     readonly property int inputHeight: 30
     readonly property int buttonGap: 5
-    readonly property int maxVisibleDots: 16
+    readonly property int maxVisibleDots: 14
     readonly property int visibleDotCount: Math.min(maxVisibleDots, passwordText.length)
 
     implicitWidth: inputWidth + buttonGap + inputHeight
     implicitHeight: inputHeight
 
     function focusInput(): void {
-        hiddenInput.forceActiveFocus();
+        if (!root.verifying && !root.isLockedOut && !root.exiting)
+            hiddenInput.forceActiveFocus();
     }
 
     function clear(): void {
+        _clearing = true;
         hiddenInput.text = "";
         passwordText = "";
+        _clearing = false;
     }
 
     function triggerError(msg: string): void {
@@ -51,6 +57,8 @@ Item {
         statusMessage = msg || "Wrong password";
         shakeAnim.restart();
         errorResetTimer.restart();
+        if (!root.isLockedOut && !root.verifying && !root.exiting)
+            hiddenInput.forceActiveFocus();
     }
 
     function formatDuration(secs: int): string {
@@ -104,10 +112,10 @@ Item {
         }
     }
 
-    // Lightweight LED polling for Caps Lock / Num Lock (only active while unlock screen is visible)
+    // Lightweight LED polling for Caps Lock / Num Lock (pure shell read builtins, zero $(cat) forks)
     Process {
         id: ledProc
-        command: ["sh", "-c", "caps=0; num=0; for f in /sys/class/leds/*::capslock/brightness; do [ -r \"$f\" ] && [ \"$(cat \"$f\")\" = 1 ] && caps=1; done; for f in /sys/class/leds/*::numlock/brightness; do [ -r \"$f\" ] && [ \"$(cat \"$f\")\" = 1 ] && num=1; done; echo \"$caps $num\""]
+        command: ["sh", "-c", "caps=0; num=0; for f in /sys/class/leds/*::capslock/brightness; do [ -r \"$f\" ] && IFS= read -r v < \"$f\" && [ \"$v\" = 1 ] && caps=1; done; for f in /sys/class/leds/*::numlock/brightness; do [ -r \"$f\" ] && IFS= read -r v < \"$f\" && [ \"$v\" = 1 ] && num=1; done; printf '%s %s\\n' \"$caps\" \"$num\""]
         stdout: SplitParser {
             onRead: line => {
                 const parts = line.trim().split(" ");
@@ -120,7 +128,7 @@ Item {
     }
 
     Timer {
-        interval: 280
+        interval: 1000
         repeat: true
         running: root.pollLeds
         triggeredOnStart: true
@@ -134,8 +142,10 @@ Item {
         id: errorResetTimer
         interval: 2400
         onTriggered: {
-            root.errorState = false;
-            root.statusMessage = "";
+            if (!root.isLockedOut) {
+                root.errorState = false;
+                root.statusMessage = "";
+            }
         }
     }
 
@@ -175,13 +185,13 @@ Item {
                 ColorAnimation { duration: 280; easing.type: Easing.OutCubic }
             }
 
-            // Subtle traveling shimmer while verifying
+            // Subtle traveling shimmer while verifying / unlocking
             Rectangle {
                 id: verifyShimmer
                 anchors.top: parent.top
                 anchors.bottom: parent.bottom
                 width: 84
-                visible: root.verifying
+                visible: root.verifying || root.exiting
                 opacity: 0.26
                 gradient: Gradient {
                     orientation: Gradient.Horizontal
@@ -191,7 +201,7 @@ Item {
                 }
 
                 SequentialAnimation on x {
-                    running: root.verifying && !root.suspended
+                    running: (root.verifying || root.exiting) && !root.suspended
                     loops: Animation.Infinite
                     NumberAnimation { from: -84; to: inputBox.width + 12; duration: 1050; easing.type: Easing.InOutQuad }
                 }
@@ -203,12 +213,14 @@ Item {
                 anchors.fill: parent
                 opacity: 0
                 echoMode: TextInput.Password
-                enabled: !root.verifying && !root.isLockedOut
-                Keys.onEscapePressed: event => {
-                    root.escapePressed();
-                    event.accepted = true;
-                }
+                enabled: !root.verifying && !root.isLockedOut && !root.exiting
+                Accessible.role: Accessible.EditableText
+                Accessible.name: "Password input"
                 Keys.onPressed: event => {
+                    if (event.key === Qt.Key_CapsLock || event.key === Qt.Key_NumLock) {
+                        if (root.pollLeds && !ledProc.running)
+                            ledProc.running = true;
+                    }
                     const ctrl = (event.modifiers & Qt.ControlModifier) !== 0;
                     if (ctrl && (event.key === Qt.Key_Backspace || event.key === Qt.Key_U)) {
                         if (text.length > 0)
@@ -218,14 +230,16 @@ Item {
                 }
                 onTextChanged: {
                     root.passwordText = text;
-                    if (root.errorState) {
+                    if (root._clearing)
+                        return;
+                    if (root.errorState && !root.isLockedOut) {
                         root.errorState = false;
                         root.statusMessage = "";
                     }
                     root.typing();
                 }
                 onAccepted: {
-                    if (text.length > 0 && !root.verifying)
+                    if (text.length > 0 && !root.verifying && !root.isLockedOut && !root.exiting)
                         root.submitted(text);
                 }
             }
@@ -281,7 +295,7 @@ Item {
                 Row {
                     anchors.centerIn: parent
                     spacing: 0
-                    opacity: (root.verifying || root.isLockedOut) ? 0.0 : 1.0
+                    opacity: (root.verifying || root.exiting || root.isLockedOut) ? 0.0 : 1.0
                     visible: opacity > 0.01
 
                     Behavior on opacity {
@@ -355,64 +369,72 @@ Item {
                         font.pixelSize: 10
                         font.weight: Font.Bold
                         color: Theme.primary
-                        opacity: (!root.verifying && root.passwordText.length > root.maxVisibleDots) ? 0.92 : 0.0
+                        opacity: (!root.verifying && !root.exiting && root.passwordText.length > root.maxVisibleDots) ? 0.92 : 0.0
                         Behavior on width { NumberAnimation { duration: 220; easing.type: Easing.OutQuint } }
                         Behavior on opacity { NumberAnimation { duration: 180; easing.type: Easing.OutCubic } }
                     }
                 }
 
                 // Centered placeholder / verifying / fingerprint text (replaces dots cleanly, never overlaps)
-                Row {
-                    anchors.centerIn: parent
-                    spacing: 6
-                    opacity: (root.passwordText.length === 0 || root.verifying || root.isLockedOut) ? 1.0 : 0.0
+                Item {
+                    anchors.fill: parent
+                    opacity: (root.passwordText.length === 0 || root.verifying || root.exiting || root.isLockedOut) ? 1.0 : 0.0
                     visible: opacity > 0.01
 
                     Behavior on opacity {
                         NumberAnimation { duration: 180; easing.type: Easing.OutCubic }
                     }
 
-                    Rectangle {
-                        visible: root.fprintActive && !root.verifying && !root.isLockedOut && !root.errorState
-                        width: 5
-                        height: 5
-                        radius: 2.5
-                        anchors.verticalCenter: parent.verticalCenter
-                        color: Theme.primary
+                    Row {
+                        anchors.centerIn: parent
+                        width: Math.min(parent.width, implicitWidth)
+                        spacing: 6
 
-                        SequentialAnimation on opacity {
-                            running: root.fprintActive && !root.verifying && !root.isLockedOut && !root.errorState && !root.suspended
-                            loops: Animation.Infinite
-                            NumberAnimation { to: 0.3; duration: 1100; easing.type: Easing.InOutSine }
-                            NumberAnimation { to: 1.0; duration: 1100; easing.type: Easing.InOutSine }
+                        Rectangle {
+                            visible: root.fprintActive && !root.verifying && !root.exiting && !root.isLockedOut && !root.errorState
+                            width: 5
+                            height: 5
+                            radius: 2.5
+                            anchors.verticalCenter: parent.verticalCenter
+                            color: Theme.primary
+
+                            SequentialAnimation on opacity {
+                                running: root.fprintActive && !root.verifying && !root.exiting && !root.isLockedOut && !root.errorState && !root.suspended
+                                loops: Animation.Infinite
+                                NumberAnimation { to: 0.3; duration: 1100; easing.type: Easing.InOutSine }
+                                NumberAnimation { to: 1.0; duration: 1100; easing.type: Easing.InOutSine }
+                            }
                         }
-                    }
 
-                    Text {
-                        anchors.verticalCenter: parent.verticalCenter
-                        text: root.hardLocked
-                            ? "Locked"
-                            : (root.lockoutSeconds > 0
-                                ? ("Locked (" + root.formatDuration(root.lockoutSeconds) + ")")
-                                : (root.verifying
-                                    ? "Logging in…"
-                                    : ((root.errorState && root.passwordText.length === 0)
-                                        ? (root.statusMessage || "Incorrect password")
-                                        : (root.fprintActive ? "Password / touch" : "Password"))))
-                        font.family: Theme.fontFamily
-                        font.pixelSize: 12
-                        font.weight: (root.isLockedOut || (root.errorState && !root.verifying && root.passwordText.length === 0))
-                            ? Font.Bold
-                            : Font.Normal
-                        font.letterSpacing: (root.isLockedOut || (root.errorState && !root.verifying && root.passwordText.length === 0))
-                            ? 0.3
-                            : 0.0
-                        color: (root.isLockedOut || (root.errorState && !root.verifying && root.passwordText.length === 0))
-                            ? "#ffc2be"
-                            : Qt.rgba(1, 1, 1, 0.82)
+                        Text {
+                            anchors.verticalCenter: parent.verticalCenter
+                            width: Math.min(parent.parent.width - (root.fprintActive && !root.verifying && !root.exiting && !root.isLockedOut && !root.errorState ? 11 : 0), implicitWidth)
+                            horizontalAlignment: Text.AlignHCenter
+                            elide: Text.ElideRight
+                            text: root.hardLocked
+                                ? (root.statusMessage || "Locked")
+                                : (root.lockoutSeconds > 0
+                                    ? ("Locked (" + root.formatDuration(root.lockoutSeconds) + ")")
+                                    : ((root.verifying || root.exiting)
+                                        ? "Logging in…"
+                                        : ((root.errorState && root.passwordText.length === 0)
+                                            ? (root.statusMessage || "Incorrect password")
+                                            : (root.fprintActive ? "Password / touch" : "Password"))))
+                            font.family: Theme.fontFamily
+                            font.pixelSize: 12
+                            font.weight: (root.isLockedOut || (root.errorState && !root.verifying && !root.exiting && root.passwordText.length === 0))
+                                ? Font.Bold
+                                : Font.Normal
+                            font.letterSpacing: (root.isLockedOut || (root.errorState && !root.verifying && !root.exiting && root.passwordText.length === 0))
+                                ? 0.3
+                                : 0.0
+                            color: (root.isLockedOut || (root.errorState && !root.verifying && !root.exiting && root.passwordText.length === 0))
+                                ? "#ffc2be"
+                                : Qt.rgba(1, 1, 1, 0.82)
 
-                        Behavior on color {
-                            ColorAnimation { duration: 180; easing.type: Easing.OutCubic }
+                            Behavior on color {
+                                ColorAnimation { duration: 180; easing.type: Easing.OutCubic }
+                            }
                         }
                     }
                 }
@@ -425,9 +447,22 @@ Item {
             width: root.inputHeight
             height: root.inputHeight
             radius: 10
-            color: Qt.rgba(0.055, 0.067, 0.090, btnMouse.containsMouse || root.passwordText.length > 0 ? 0.62 : 0.42)
-            border.width: 1
-            border.color: Qt.rgba(1, 1, 1, btnMouse.containsMouse || root.passwordText.length > 0 ? 0.36 : 0.22)
+            activeFocusOnTab: !root.verifying && !root.isLockedOut && !root.exiting
+            Accessible.role: Accessible.Button
+            Accessible.name: "Unlock"
+            Keys.onReturnPressed: {
+                if (btnMouse.enabled)
+                    root.submitted(root.passwordText);
+            }
+            Keys.onSpacePressed: {
+                if (btnMouse.enabled)
+                    root.submitted(root.passwordText);
+            }
+            color: Qt.rgba(0.055, 0.067, 0.090, btnMouse.containsMouse || root.passwordText.length > 0 || activeFocus ? 0.68 : 0.58)
+            border.width: activeFocus ? 1.5 : 1
+            border.color: activeFocus
+                ? Theme.primary
+                : Qt.rgba(1, 1, 1, btnMouse.containsMouse || root.passwordText.length > 0 ? 0.36 : 0.24)
             scale: btnMouse.pressed ? 0.94 : 1.0
 
             Behavior on color {
@@ -467,10 +502,11 @@ Item {
             MouseArea {
                 id: btnMouse
                 anchors.fill: parent
+                enabled: root.passwordText.length > 0 && !root.verifying && !root.isLockedOut && !root.exiting
                 hoverEnabled: true
-                cursorShape: root.passwordText.length > 0 ? Qt.PointingHandCursor : Qt.ArrowCursor
+                cursorShape: enabled ? Qt.PointingHandCursor : Qt.ArrowCursor
                 onClicked: {
-                    if (root.passwordText.length > 0 && !root.verifying)
+                    if (enabled)
                         root.submitted(root.passwordText);
                 }
             }

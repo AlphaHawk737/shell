@@ -7,7 +7,13 @@ import Quickshell.Io
 Singleton {
     id: root
 
-    readonly property string notifsPath: Quickshell.env("HOME") + "/.local/state/caelestia/notifs.json"
+    readonly property string notifsPath: {
+        const stateHome = Quickshell.env("XDG_STATE_HOME");
+        if (stateHome && stateHome.trim().length > 0)
+            return stateHome.trim().replace(/\/+$/, "") + "/caelestia/notifs.json";
+        const home = Quickshell.env("HOME");
+        return home ? (home.replace(/\/+$/, "") + "/.local/state/caelestia/notifs.json") : "";
+    }
 
     // When embedded inside caelestia-shell, Lock.qml sets liveMode = true and wires
     // setLiveNotifications() + dismissHandler directly to Caelestia's live Notifs singleton.
@@ -25,24 +31,29 @@ Singleton {
     property var _pendingDismissCounts: ({})
     property var _pendingIpcQueue: []
     property var _previewDismissCounts: ({})
-    // Local DND / mute toggle for lock screen notification indicator
+    // Local mute toggle for lock screen notification indicator
     property bool muted: false
 
+    // Precompiled keyword matchers (rebuilt only when Theme.privateKeywords changes)
+    property var _keywordMatchers: []
+
     readonly property int visibleCount: items.length
-    readonly property int badgeCount: muted ? 0 : (items.length + (Theme.showRedactedPrivateCount && hiddenPrivateCount > 0 ? 1 : 0))
+    readonly property int badgeCount: muted
+        ? 0
+        : (items.length + (Theme.showRedactedPrivateCount ? hiddenPrivateCount : 0))
 
     function buildSyncKey(n: var): string {
         const rawTime = n && n.time !== undefined && n.time !== null ? n.time : "";
         const timeIso = (rawTime && typeof rawTime.toISOString === "function")
             ? rawTime.toISOString()
             : String(rawTime);
-        return [
+        return JSON.stringify([
             timeIso,
             String(n && n.appName ? n.appName : ""),
             String(n && n.appIcon ? n.appIcon : ""),
             String(n && n.summary ? n.summary : ""),
             String(n && n.body ? n.body : "")
-        ].join("\x1f");
+        ]);
     }
 
     function _hasExposedItem(key: string): bool {
@@ -88,10 +99,11 @@ Singleton {
     }
 
     function _flushIpcQueue(): void {
-        if (dismissIpcProc.running || _pendingIpcQueue.length === 0)
+        if (liveMode || dismissIpcProc.running || _pendingIpcQueue.length === 0)
             return;
         const batch = _pendingIpcQueue.slice();
         _pendingIpcQueue = [];
+        dismissIpcProc.lastBatch = batch;
         dismissIpcProc.command = [
             "caelestia", "shell", "ipc", "call", "notifs", "dismissKeys",
             JSON.stringify({ keys: batch })
@@ -99,42 +111,99 @@ Singleton {
         dismissIpcProc.running = true;
     }
 
+    function _decodeEntities(str: string): string {
+        return str
+            .replace(/&#x([0-9a-fA-F]+);/g, (_, hex) => {
+                const cp = parseInt(hex, 16);
+                return (cp > 0 && cp <= 0x10FFFF) ? String.fromCodePoint(cp) : "";
+            })
+            .replace(/&#([0-9]+);/g, (_, dec) => {
+                const cp = parseInt(dec, 10);
+                return (cp > 0 && cp <= 0x10FFFF) ? String.fromCodePoint(cp) : "";
+            })
+            .replace(/&nbsp;/gi, " ")
+            .replace(/&apos;/gi, "'")
+            .replace(/&quot;/gi, "\"")
+            .replace(/&lt;/gi, "<")
+            .replace(/&gt;/gi, ">")
+            .replace(/&amp;/gi, "&");
+    }
+
     function stripHtml(text: string): string {
         if (!text)
             return "";
-        return text
-            .replace(/<img[^>]*>/gi, "")
-            .replace(/<[^>]+>/g, " ")
-            .replace(/&amp;/g, "&")
-            .replace(/&lt;/g, "<")
-            .replace(/&gt;/g, ">")
-            .replace(/&quot;/g, "\"")
-            .replace(/\s+/g, " ")
-            .trim();
+        // Decode entities BEFORE stripping tags (prevents &lt;img&gt; HTML resurrection),
+        // do two bounded passes against double-encoding, and strip inline tags without
+        // inserting spaces (prevents pass<b>word</b> -> "pass word" filter bypass).
+        let s = String(text);
+        for (let pass = 0; pass < 2; pass++) {
+            s = _decodeEntities(s)
+                .replace(/<img[^>]*>/gi, "")
+                .replace(/<\/?(?:br|p|div|li|tr|td|th|h[1-6]|blockquote)\b[^>]*>/gi, " ")
+                .replace(/<\/?(?:b|i|u|s|em|strong|span|a|code|pre|font|small|sub|sup)\b[^>]*>/gi, "")
+                .replace(/<[^>]+>/g, "");
+        }
+        // Strip zero-width, bidi control, BOM, and soft-hyphen evasion characters
+        s = s.replace(/[\u200B-\u200F\u202A-\u202E\u2060\uFEFF\u00AD]/g, "");
+        if (typeof s.normalize === "function")
+            s = s.normalize("NFKC");
+        return s.replace(/\s+/g, " ").trim();
+    }
+
+    function rebuildKeywordMatchers(): void {
+        const list = Array.isArray(Theme.privateKeywords) ? Theme.privateKeywords : [];
+        const matchers = [];
+        for (let i = 0; i < list.length; i++) {
+            const kw = String(list[i] ?? "").trim();
+            if (!kw)
+                continue;
+            const escaped = kw.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+            try {
+                // Unicode letter boundaries: catches OTP123456, 2fa_token, and non-ASCII words
+                matchers.push(new RegExp("(?<![\\p{L}])" + escaped + "(?![\\p{L}])", "iu"));
+            } catch (e) {
+                // Fallback if engine lacks Unicode lookbehind
+                matchers.push(new RegExp("(^|[^A-Za-z0-9])" + escaped + "($|[^A-Za-z0-9])", "i"));
+            }
+        }
+        _keywordMatchers = matchers;
     }
 
     function hasPrivateKeyword(text: string): bool {
         const str = text || "";
-        for (let i = 0; i < Theme.privateKeywords.length; i++) {
-            const kw = String(Theme.privateKeywords[i]).trim();
-            if (kw.length === 0)
-                continue;
-            const escaped = kw.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-            const re = new RegExp("\\b" + escaped + "\\b", "i");
-            if (re.test(str))
+        if (!str)
+            return false;
+        const matchers = _keywordMatchers;
+        for (let i = 0; i < matchers.length; i++) {
+            if (matchers[i].test(str))
                 return true;
         }
         return false;
     }
 
-    function isInList(appName: string, list: var): bool {
-        const lower = (appName || "").toLowerCase();
+    function isInList(name: string, list: var): bool {
+        const lower = (name || "").trim().toLowerCase();
+        if (!lower || !Array.isArray(list))
+            return false;
         for (let i = 0; i < list.length; i++) {
-            const entry = String(list[i]).toLowerCase();
-            if (entry.length > 0 && (lower === entry || lower.includes(entry)))
+            const entry = String(list[i] ?? "").trim().toLowerCase();
+            if (entry.length > 0 && lower === entry)
                 return true;
         }
         return false;
+    }
+
+    function _appDisplayName(appName: string, appIcon: string): string {
+        const name = stripHtml(appName || "");
+        if (name.length > 0)
+            return name;
+        const icon = stripHtml(appIcon || "");
+        if (icon.length > 0) {
+            const slash = icon.lastIndexOf("/");
+            const base = slash >= 0 ? icon.slice(slash + 1) : icon;
+            return base.replace(/\.(png|jpg|jpeg|svg|webp)$/i, "");
+        }
+        return "";
     }
 
     function formatRelativeTime(isoStr: string): string {
@@ -156,8 +225,6 @@ Singleton {
     }
 
     function dismissAll(): void {
-        // Only dismiss currently exposed safe items — private and unexposed
-        // notifications can never be cleared from the lock screen.
         const keys = [];
         for (let i = 0; i < items.length; i++) {
             if (items[i].key)
@@ -181,6 +248,12 @@ Singleton {
         _liveEntries = Array.isArray(entries) ? entries : [];
         if (liveMode)
             parseEntries(_liveEntries);
+    }
+
+    function clearLiveNotifications(): void {
+        _liveEntries = [];
+        items = [];
+        hiddenPrivateCount = 0;
     }
 
     function refresh(): void {
@@ -233,9 +306,12 @@ Singleton {
 
         for (let i = 0; i < parsed.length; i++) {
             const n = parsed[i];
-            if (!n)
+            if (!n || typeof n !== "object")
                 continue;
-            const app = String(n.appName || n.appIcon || "System").trim();
+            const rawAppName = stripHtml(String(n.appName || ""));
+            const rawAppIcon = stripHtml(String(n.appIcon || ""));
+            const appIconBase = _appDisplayName("", rawAppIcon);
+            const displayApp = rawAppName || appIconBase || "Unknown";
             const rawSummary = stripHtml(String(n.summary || ""));
             const rawBody = stripHtml(String(n.body || ""));
             const urgency = typeof n.urgency === "number" ? n.urgency : 1;
@@ -245,10 +321,24 @@ Singleton {
                 : String(rawTime);
             const key = buildSyncKey(n);
 
-            const isPrivateApp = Theme.hidePrivateApps && isInList(app, Theme.privateApps);
-            const isSensitiveText = hasPrivateKeyword(rawSummary) || hasPrivateKeyword(rawBody);
-            const isSafeApp = isInList(app, Theme.safeApps);
             const isCritical = urgency >= 2;
+            // Check BOTH appName AND appIcon against privateApps & privateKeywords
+            const isPrivateApp = Theme.hidePrivateApps && (
+                isInList(rawAppName, Theme.privateApps) ||
+                isInList(appIconBase, Theme.privateApps)
+            );
+            const isSensitiveText =
+                hasPrivateKeyword(rawSummary) ||
+                hasPrivateKeyword(rawBody) ||
+                hasPrivateKeyword(rawAppName) ||
+                hasPrivateKeyword(appIconBase);
+            // Allowlist check strictly uses exact match (never defaults blank app to "System")
+            const isSafeApp = rawAppName.length > 0
+                ? isInList(rawAppName, Theme.safeApps)
+                : isInList(appIconBase, Theme.safeApps);
+
+            if (Theme.showCriticalOnly && !isCritical)
+                continue;
 
             // Never leak private apps, sensitive text, or unknown apps (even if critical!)
             if (isPrivateApp || isSensitiveText || (!isSafeApp && isCritical)) {
@@ -256,9 +346,6 @@ Singleton {
                 continue;
             }
 
-            // Show only allowlisted non-invasive notifications
-            if (Theme.showCriticalOnly && !isCritical)
-                continue;
             if (!isSafeApp)
                 continue;
 
@@ -270,7 +357,7 @@ Singleton {
 
             safeList.push({
                 key: key,
-                app: app.charAt(0).toUpperCase() + app.slice(1),
+                app: displayApp.charAt(0).toUpperCase() + displayApp.slice(1),
                 summary: rawSummary || "Notification",
                 body: rawBody.length > 96 ? rawBody.slice(0, 93) + "…" : rawBody,
                 time: formatRelativeTime(timeIso),
@@ -282,6 +369,8 @@ Singleton {
         hiddenPrivateCount = privCount;
     }
 
+    Component.onCompleted: rebuildKeywordMatchers()
+
     // Refresh relative timestamps ("2m", "14m", etc.) every minute while locked
     Timer {
         interval: 60000
@@ -292,10 +381,10 @@ Singleton {
 
     Timer {
         id: pendingResetTimer
-        interval: 2500
+        interval: 5000
         repeat: false
         onTriggered: {
-            if (!dismissIpcProc.running && root._pendingIpcQueue.length === 0) {
+            if (!root.liveMode && !dismissIpcProc.running && root._pendingIpcQueue.length === 0) {
                 root._pendingDismissCounts = ({});
                 root.refresh();
             }
@@ -304,14 +393,21 @@ Singleton {
 
     Process {
         id: dismissIpcProc
+        property var lastBatch: []
         onExited: code => {
-            if (code !== 0) {
-                console.warn("custom-greeter: failed to dismiss notification via caelestia IPC (exit " + code + ")");
-                root._pendingDismissCounts = ({});
-                root._pendingIpcQueue = [];
-                root.refresh();
+            if (root.liveMode) {
+                lastBatch = [];
                 return;
             }
+            if (code !== 0) {
+                console.warn("custom-greeter: failed to dismiss notification via caelestia IPC (exit " + code + ")");
+                // Retain failed keys on queue for next attempt; keep optimistic counts briefly then refresh
+                root._pendingIpcQueue = lastBatch.concat(root._pendingIpcQueue);
+                lastBatch = [];
+                pendingResetTimer.restart();
+                return;
+            }
+            lastBatch = [];
             if (root._pendingIpcQueue.length > 0)
                 root._flushIpcQueue();
             else
@@ -323,11 +419,19 @@ Singleton {
         id: notifsFile
         path: (Theme.greeterMode || root.liveMode) ? "" : root.notifsPath
         watchChanges: !Theme.greeterMode && !root.liveMode
+        printErrors: false
         onFileChanged: reload()
-        onLoaded: root.parseNotifs(text())
+        onLoaded: {
+            root.parseNotifs(text());
+            if (!dismissIpcProc.running && root._pendingIpcQueue.length === 0) {
+                root._pendingDismissCounts = ({});
+                pendingResetTimer.stop();
+            }
+        }
     }
 
     onLiveModeChanged: {
+        pendingResetTimer.stop();
         if (liveMode) {
             _pendingDismissCounts = ({});
             _pendingIpcQueue = [];
@@ -344,6 +448,9 @@ Singleton {
         function onHidePrivateAppsChanged(): void { root.refresh(); }
         function onPrivateAppsChanged(): void { root.refresh(); }
         function onSafeAppsChanged(): void { root.refresh(); }
-        function onPrivateKeywordsChanged(): void { root.refresh(); }
+        function onPrivateKeywordsChanged(): void {
+            root.rebuildKeywordMatchers();
+            root.refresh();
+        }
     }
 }
