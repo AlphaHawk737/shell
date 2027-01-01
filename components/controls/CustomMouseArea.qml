@@ -7,10 +7,13 @@ MouseArea {
     }
 
     onWheel: event => {
+        const dy = event.angleDelta.y !== 0 ? event.angleDelta.y : event.pixelDelta.y;
+        if (dy === 0)
+            return;
         // Update accumulated scroll
-        if (Math.sign(event.angleDelta.y) !== Math.sign(scrollAccumulatedY))
+        if (Math.sign(dy) !== Math.sign(scrollAccumulatedY))
             scrollAccumulatedY = 0;
-        scrollAccumulatedY += event.angleDelta.y;
+        scrollAccumulatedY += dy;
 
         // Trigger handler and reset if above threshold
         if (Math.abs(scrollAccumulatedY) >= 120) {

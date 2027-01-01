@@ -1,3 +1,5 @@
+pragma ComponentBehavior: Bound
+
 import QtQuick
 import QtQuick.Layouts
 import Quickshell.Io
@@ -28,7 +30,8 @@ Item {
     onAcOnlineChanged: batCanvas.requestPaint()
 
     readonly property bool isCharging: status === "Charging"
-    readonly property bool isAtLimit: acOnline && !isCharging && chargeLimit < 100 && capacity >= chargeLimit - 1
+    readonly property bool isFull: status === "Full"
+    readonly property bool isAtLimit: acOnline && !isCharging && (isFull || (chargeLimit < 100 && capacity >= chargeLimit - 1))
     readonly property bool isLow: !isCharging && !acOnline && capacity <= 15
     readonly property bool isCaution: !isCharging && !acOnline && capacity > 15 && capacity <= 30
 
@@ -40,7 +43,10 @@ Item {
     }
     onFillColorChanged: batCanvas.requestPaint()
 
-    visible: hasBattery && opacity > 0.01
+    property bool _probed: false
+    property bool pollFast: false
+
+    visible: hasBattery
     implicitWidth: pillRow.implicitWidth + 18
     implicitHeight: 30
 
@@ -48,18 +54,20 @@ Item {
 
     Process {
         id: batProc
+        // Pure shell read builtins (no ls/head/cat subshell forks)
         command: [
             "sh", "-c",
-            "bat=$(ls -d /sys/class/power_supply/BAT* 2>/dev/null | head -n1); " +
-            "if [ -z \"$bat\" ]; then echo 'NONE'; exit 0; fi; " +
-            "cap=$(cat \"$bat/capacity\" 2>/dev/null || echo 0); " +
-            "st=$(cat \"$bat/status\" 2>/dev/null || echo Unknown); " +
-            "lim=$(cat \"$bat/charge_control_end_threshold\" 2>/dev/null || echo 100); " +
-            "ac=$(cat /sys/class/power_supply/AC*/online /sys/class/power_supply/ADP*/online 2>/dev/null | head -n1); " +
-            "echo \"$cap|$st|$lim|${ac:-0}\""
+            "bat=''; for d in /sys/class/power_supply/BAT*; do [ -d \"$d\" ] && { bat=\"$d\"; break; }; done; " +
+            "[ -n \"$bat\" ] || { printf 'NONE\\n'; exit 0; }; " +
+            "cap=0; [ -r \"$bat/capacity\" ] && IFS= read -r cap < \"$bat/capacity\"; " +
+            "st=Unknown; [ -r \"$bat/status\" ] && IFS= read -r st < \"$bat/status\"; " +
+            "lim=100; [ -r \"$bat/charge_control_end_threshold\" ] && IFS= read -r lim < \"$bat/charge_control_end_threshold\"; " +
+            "ac=0; for a in /sys/class/power_supply/AC*/online /sys/class/power_supply/ADP*/online; do [ -r \"$a\" ] && { IFS= read -r ac < \"$a\"; break; }; done; " +
+            "printf '%s|%s|%s|%s\\n' \"$cap\" \"$st\" \"$lim\" \"$ac\""
         ]
         stdout: StdioCollector {
             onStreamFinished: {
+                root._probed = true;
                 const raw = text.trim();
                 if (!raw || raw === "NONE") {
                     root.hasBattery = false;
@@ -79,9 +87,9 @@ Item {
     }
 
     Timer {
-        interval: 5000
+        interval: root.pollFast ? 10000 : 30000
         repeat: true
-        running: root.active
+        running: root.active && (!root._probed || root.hasBattery)
         triggeredOnStart: true
         onTriggered: {
             if (!batProc.running)

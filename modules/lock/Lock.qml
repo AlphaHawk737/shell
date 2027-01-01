@@ -19,9 +19,12 @@ Scope {
     property int failedAttempts: 0
     property int pamDeny: 3
     property int pamUnlockTime: 600
-    readonly property int maxFreeAttempts: Math.max(0, pamDeny - 1)
+    readonly property int maxFreeAttempts: pamDeny > 0 ? Math.max(0, pamDeny - 1) : -1
     property bool verifying: false
+    property bool unlocking: false
     property bool dpmsOff: false
+    property bool _abortingFprint: false
+    property bool _abortingPam: false
     property bool fprintAvailable: false
     property bool fprintActive: false
     property int fprintTries: 0
@@ -39,15 +42,6 @@ Scope {
     }
 
     signal dpmsWoke()
-
-    function restartFprint(): void {
-        if (!fprintAvailable || !lock.locked || dpmsOff || fprintTries >= maxFprintTries) {
-            fprintCtx.abort();
-            fprintActive = false;
-            return;
-        }
-        fprintCtx.start();
-    }
 
     function parseLockoutSeconds(msg: string): int {
         const m = String(msg || "").match(/(\d+)\s*(minute|second|min|sec)/i);
@@ -72,11 +66,35 @@ Scope {
         CustomServices.LockNotifs.setLiveNotifications(out);
     }
 
+    signal uiError(string msg)
+    signal uiLockout(int seconds, string stageLabel)
+    signal uiHardLock(string msg)
+    signal uiUnlockExit()
+
+    function abortFprintQuietly(): void {
+        fprintRetryTimer.stop();
+        if (fprintCtx.active) {
+            root._abortingFprint = true;
+            fprintCtx.abort();
+        }
+        root.fprintActive = false;
+    }
+
     function finishUnlock(): void {
-        fprintCtx.abort();
+        fprintRetryTimer.stop();
+        if (pamCtx.active) {
+            root._abortingPam = true;
+            pamCtx.abort();
+        }
+        if (fprintCtx.active) {
+            root._abortingFprint = true;
+            fprintCtx.abort();
+        }
         root.fprintActive = false;
         root.verifying = false;
+        root.unlocking = false;
         root.pendingPassword = "";
+        CustomServices.LockNotifs.clearLiveNotifications();
         lock.locked = false;
         SessionManager.locked = false;
     }
@@ -84,19 +102,26 @@ Scope {
     FileView {
         id: faillockConfFile
         path: "/etc/security/faillock.conf"
+        watchChanges: true
+        printErrors: false
+        onFileChanged: reload()
         onLoaded: {
+            let deny = 3;
+            let unlockTime = 600;
             const lines = text().split("\n");
             for (let i = 0; i < lines.length; i++) {
-                const line = lines[i].trim();
-                if (!line || line.startsWith("#"))
+                const line = lines[i].replace(/#.*/, "").trim();
+                if (!line)
                     continue;
                 const mDeny = line.match(/^deny\s*=\s*(\d+)/);
                 if (mDeny)
-                    root.pamDeny = Math.max(1, parseInt(mDeny[1], 10));
+                    deny = Math.max(0, parseInt(mDeny[1], 10));
                 const mUnlock = line.match(/^unlock_time\s*=\s*(\d+)/);
                 if (mUnlock)
-                    root.pamUnlockTime = Math.max(1, parseInt(mUnlock[1], 10));
+                    unlockTime = Math.max(0, parseInt(mUnlock[1], 10));
             }
+            root.pamDeny = deny;
+            root.pamUnlockTime = unlockTime;
         }
     }
 
@@ -111,9 +136,10 @@ Scope {
                         return;
                     const anyOn = mons.some(m => m.dpmsStatus === true || m.dpmsStatus === 1);
                     const nowOff = !anyOn;
-                    if (root.dpmsOff && !nowOff)
-                        root.dpmsWoke();
+                    const woke = root.dpmsOff && !nowOff;
                     root.dpmsOff = nowOff;
+                    if (woke)
+                        root.dpmsWoke();
                 } catch (e) {}
             }
         }
@@ -130,10 +156,19 @@ Scope {
         }
     }
 
+    function restartFprint(): void {
+        if (!fprintAvailable || !lock.locked || dpmsOff || verifying || unlocking || pamCtx.active || fprintTries >= maxFprintTries) {
+            root.abortFprintQuietly();
+            return;
+        }
+        root._abortingFprint = false;
+        fprintCtx.start();
+    }
+
     Process {
         id: fprintCheckProc
         running: true
-        command: ["sh", "-c", "command -v fprintd-list >/dev/null 2>&1 && fprintd-list \"$USER\" 2>/dev/null | grep -q 'finger'"]
+        command: ["sh", "-c", "command -v fprintd-list >/dev/null 2>&1 && fprintd-list -- \"$USER\" 2>/dev/null | grep -Eq '^[[:space:]]*-[[:space:]]*#[0-9]+:'"]
         onExited: code => {
             root.fprintAvailable = (code === 0);
             if (root.fprintAvailable && lock.locked)
@@ -147,17 +182,60 @@ Scope {
         onTriggered: root.restartFprint()
     }
 
+    Timer {
+        id: notifSyncDebounce
+        interval: 100
+        onTriggered: {
+            if (lock.locked)
+                root.syncNotifsToLock();
+        }
+    }
+
     PamContext {
         id: fprintCtx
         config: "fprint"
-        configDirectory: "/etc/xdg/quickshell/caelestia/assets/pam.d"
+        configDirectory: Quickshell.shellPath("assets/pam.d")
         onActiveChanged: root.fprintActive = active
+        onCompleted: result => {
+            root.fprintActive = false;
+            if (root._abortingFprint) {
+                root._abortingFprint = false;
+                return;
+            }
+            if (root.unlocking || root.verifying || !lock.locked)
+                return;
+            if (result === PamResult.Success) {
+                root.pendingPassword = "";
+                root.verifying = false;
+                root.unlocking = true;
+                root.lastLockMessage = "";
+                root.failedAttempts = 0;
+                fprintRetryTimer.stop();
+                if (pamCtx.active) {
+                    root._abortingPam = true;
+                    pamCtx.abort();
+                }
+                if (Quickshell.screens.length === 0)
+                    root.finishUnlock();
+                else
+                    root.uiUnlockExit();
+            } else if (result === PamResult.Failed || result === PamResult.MaxTries) {
+                root.fprintTries++;
+                if (root.fprintTries < root.maxFprintTries) {
+                    root.uiError("Fingerprint not recognized");
+                    fprintRetryTimer.restart();
+                } else {
+                    root.uiError("Use password to unlock");
+                }
+            } else if (result === PamResult.Error) {
+                root.uiError("Fingerprint unavailable");
+            }
+        }
     }
 
     onDpmsOffChanged: {
         if (dpmsOff) {
-            fprintCtx.abort();
-            fprintActive = false;
+            root.abortFprintQuietly();
         } else if (fprintAvailable && lock.locked) {
             fprintTries = 0;
             restartFprint();
@@ -167,7 +245,7 @@ Scope {
     PamContext {
         id: pamCtx
         config: "passwd"
-        configDirectory: "/etc/xdg/quickshell/caelestia/assets/pam.d"
+        configDirectory: Quickshell.shellPath("assets/pam.d")
 
         onMessageChanged: {
             const msg = String(message || "");
@@ -182,6 +260,51 @@ Scope {
                 return;
             respond(root.pendingPassword);
             root.pendingPassword = "";
+        }
+
+        onCompleted: result => {
+            root.pendingPassword = "";
+            root.verifying = false;
+            if (root._abortingPam) {
+                root._abortingPam = false;
+                return;
+            }
+            if (root.unlocking || !lock.locked)
+                return;
+            if (result === PamResult.Success) {
+                root.lastLockMessage = "";
+                root.failedAttempts = 0;
+                root.unlocking = true;
+                root.abortFprintQuietly();
+                if (Quickshell.screens.length === 0)
+                    root.finishUnlock();
+                else
+                    root.uiUnlockExit();
+            } else if (result === PamResult.MaxTries || root.lastLockMessage.length > 0) {
+                const pamSecs = root.parseLockoutSeconds(root.lastLockMessage || pamCtx.message);
+                root.lastLockMessage = "";
+                if (root.pamUnlockTime === 0) {
+                    root.uiHardLock("Account locked — reset via TTY");
+                } else {
+                    const secs = pamSecs > 0 ? pamSecs : root.pamUnlockTime;
+                    root.failedAttempts = 0;
+                    root.uiLockout(secs, "");
+                }
+            } else if (result === PamResult.Error) {
+                root.uiError("Authentication error");
+            } else if (root.pamDeny > 0) {
+                root.failedAttempts++;
+                if (root.failedAttempts <= root.maxFreeAttempts) {
+                    root.uiError("Incorrect password");
+                } else if (root.pamUnlockTime === 0) {
+                    root.uiHardLock("Account locked — reset via TTY");
+                } else {
+                    root.failedAttempts = 0;
+                    root.uiLockout(root.pamUnlockTime, "");
+                }
+            } else {
+                root.uiError("Incorrect password");
+            }
         }
     }
 
@@ -205,10 +328,13 @@ Scope {
         target: Notifs
         enabled: lock.locked
         function onNotClosedChanged(): void {
-            root.syncNotifsToLock();
+            notifSyncDebounce.restart();
         }
         function onListChanged(): void {
-            root.syncNotifsToLock();
+            notifSyncDebounce.restart();
+        }
+        function onContentChanged(): void {
+            notifSyncDebounce.restart();
         }
     }
 
@@ -247,13 +373,13 @@ Scope {
                     fprintActive: surface.isPrimary ? root.fprintActive : false
 
                     onSubmitPassword: pwd => {
-                        if (!surface.isPrimary)
+                        if (!surface.isPrimary || root.unlocking || root.verifying)
                             return;
                         root.lastLockMessage = "";
                         root.pendingPassword = pwd;
                         root.verifying = true;
-                        fprintCtx.abort();
-                        root.fprintActive = false;
+                        root.abortFprintQuietly();
+                        root._abortingPam = false;
                         pamCtx.start();
                     }
                 }
@@ -261,68 +387,28 @@ Scope {
 
             Connections {
                 target: root
-                enabled: viewLoader.item !== null
+                enabled: surface.isPrimary && viewLoader.item !== null
                 function onDpmsWoke(): void {
-                    if (surface.isPrimary && !root.verifying && viewLoader.item)
+                    if (!root.verifying && !root.unlocking && viewLoader.item)
                         (viewLoader.item as LockView).sleepToRest();
                 }
-            }
-
-            Connections {
-                target: pamCtx
-                enabled: surface.isPrimary && viewLoader.item !== null
-                function onCompleted(result): void {
-                    root.pendingPassword = "";
-                    root.verifying = false;
-                    const lv = viewLoader.item as LockView;
-                    if (!lv)
-                        return;
-                    if (result === PamResult.Success) {
-                        root.lastLockMessage = "";
-                        root.failedAttempts = 0;
-                        fprintCtx.abort();
-                        root.fprintActive = false;
-                        lv.triggerUnlockExit(() => root.finishUnlock());
-                    } else if (result === PamResult.MaxTries || root.lastLockMessage.length > 0) {
-                        const pamSecs = root.parseLockoutSeconds(root.lastLockMessage || pamCtx.message);
-                        root.lastLockMessage = "";
-                        const secs = pamSecs > 0 ? pamSecs : root.pamUnlockTime;
-                        lv.triggerLockout(secs, "");
-                    } else {
-                        root.failedAttempts++;
-                        if (root.failedAttempts <= root.maxFreeAttempts) {
-                            lv.triggerError("Incorrect password");
-                        } else {
-                            lv.triggerLockout(root.pamUnlockTime, "");
-                        }
-                    }
+                function onUiError(msg): void {
+                    if (viewLoader.item)
+                        (viewLoader.item as LockView).triggerError(msg);
                 }
-            }
-
-            Connections {
-                target: fprintCtx
-                enabled: surface.isPrimary && viewLoader.item !== null
-                function onCompleted(result): void {
-                    root.fprintActive = false;
-                    const lv = viewLoader.item as LockView;
-                    if (!lv)
-                        return;
-                    if (result === PamResult.Success) {
-                        root.pendingPassword = "";
-                        root.verifying = false;
-                        root.lastLockMessage = "";
-                        root.failedAttempts = 0;
-                        pamCtx.abort();
-                        lv.triggerUnlockExit(() => root.finishUnlock());
-                    } else if (result === PamResult.Failed || result === PamResult.MaxTries) {
-                        root.fprintTries++;
-                        if (root.fprintTries < root.maxFprintTries) {
-                            lv.triggerError("Fingerprint not recognized");
-                            fprintRetryTimer.restart();
-                        } else {
-                            lv.triggerError("Use password to unlock");
-                        }
-                    }
+                function onUiLockout(seconds, stageLabel): void {
+                    if (viewLoader.item)
+                        (viewLoader.item as LockView).triggerLockout(seconds, stageLabel);
+                }
+                function onUiHardLock(msg): void {
+                    if (viewLoader.item)
+                        (viewLoader.item as LockView).triggerHardLock(msg);
+                }
+                function onUiUnlockExit(): void {
+                    if (viewLoader.item)
+                        (viewLoader.item as LockView).triggerUnlockExit(() => root.finishUnlock());
+                    else
+                        root.finishUnlock();
                 }
             }
         }
@@ -337,19 +423,32 @@ Scope {
 
     Connections {
         function onLockRequested(): void {
+            // Do not wipe in-flight auth/lockout state if already locked (e.g. double keybind or lockBeforeSleep)
+            if (lock.locked) {
+                root.syncNotifsToLock();
+                return;
+            }
             root.lastLockMessage = "";
             root.verifying = false;
+            root.unlocking = false;
+            root.dpmsOff = false;
             root.fprintTries = 0;
+            root._abortingFprint = false;
+            root._abortingPam = false;
             root.syncNotifsToLock();
             lock.locked = true;
+            if (!fprintCheckProc.running)
+                fprintCheckProc.running = true;
             if (root.fprintAvailable)
                 root.restartFprint();
             Qt.callLater(() => SessionManager.locked = lock.locked);
         }
 
+        // Security: never allow unauthenticated unlock via IPC, shortcut, or loginctl/idle signal.
+        // Only successful PAM password or fprint authentication calls finishUnlock().
         function onUnlockRequested(): void {
             if (lock.locked)
-                root.finishUnlock();
+                console.warn("custom-lock: ignored unauthenticated unlockRequested signal while locked");
         }
 
         target: SessionManager
@@ -374,21 +473,9 @@ Scope {
         onPressed: SessionManager.lockRequested()
     }
 
-    // qmllint disable unresolved-type
-    CustomShortcut {
-        // qmllint enable unresolved-type
-        name: "unlock"
-        description: "Unlock the current session"
-        onPressed: SessionManager.unlockRequested()
-    }
-
     IpcHandler {
         function lock(): void {
             SessionManager.lockRequested();
-        }
-
-        function unlock(): void {
-            SessionManager.unlockRequested();
         }
 
         function isLocked(): bool {

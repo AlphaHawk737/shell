@@ -21,6 +21,13 @@ Singleton {
     readonly property list<NotifData> popups: list.filter(n => n.popup)
 
     property bool loaded
+    signal contentChanged()
+
+    function notifyContentChanged(): void {
+        if (loaded)
+            saveTimer.restart();
+        contentChanged();
+    }
 
     function hasFullscreen(): bool {
         for (const monitor of Hypr.monitors.values) {
@@ -40,29 +47,45 @@ Singleton {
 
     function syncKeyOf(n: NotifData): string {
         const t = n.time ? (typeof n.time.toISOString === "function" ? n.time.toISOString() : String(n.time)) : "";
-        return [t, String(n.appName || ""), String(n.appIcon || ""), String(n.summary || ""), String(n.body || "")].join("\x1f");
+        return JSON.stringify([t, String(n.appName || ""), String(n.appIcon || ""), String(n.summary || ""), String(n.body || "")]);
     }
 
     function dismissByKeys(keys: var): int {
         if (!keys || typeof keys === "string" || typeof keys.length !== "number" || keys.length === 0)
             return 0;
 
-        const counts = {};
+        const counts = Object.create(null);
         for (let i = 0; i < keys.length; i++) {
-            const k = String(keys[i] || "");
-            if (!k)
+            if (typeof keys[i] !== "string" || !keys[i])
                 continue;
+            const k = keys[i];
             counts[k] = (counts[k] || 0) + 1;
         }
 
+        const toRemove = new Set();
         let closedCount = 0;
-        for (const notif of root.notClosed.slice()) {
+        const snapshot = root.notClosed.slice();
+        for (let i = 0; i < snapshot.length; i++) {
+            const notif = snapshot[i];
             const k = root.syncKeyOf(notif);
             if (counts[k] > 0) {
                 counts[k]--;
-                notif.close();
+                notif.closed = true;
                 closedCount++;
+                if (notif.locks.size === 0)
+                    toRemove.add(notif);
             }
+        }
+        if (toRemove.size > 0) {
+            // Reassign Notifs.list ONCE (O(N) instead of O(N^2))
+            root.list = root.list.filter(n => !toRemove.has(n));
+            for (const notif of toRemove) {
+                notif.notification?.dismiss();
+                notif.destroy();
+            }
+        } else if (closedCount > 0 && loaded) {
+            saveTimer.restart();
+            contentChanged();
         }
         return closedCount;
     }
@@ -92,7 +115,7 @@ Singleton {
         interval: 1000
         onTriggered: storage.setText(JSON.stringify(root.notClosed.map(n => ({
                     time: n.time,
-                    id: n.id,
+                    notificationId: n.notificationId,
                     summary: n.summary,
                     body: n.body,
                     appIcon: n.appIcon,
@@ -134,19 +157,36 @@ Singleton {
         printErrors: false
         path: `${Paths.state}/notifs.json`
         onLoaded: {
-            const data = JSON.parse(text());
-            for (const notif of data) {
-                const properties = Object.assign({}, notif);
+            const items = [];
+            try {
+                const data = JSON.parse(text());
+                if (Array.isArray(data)) {
+                    for (const notif of data) {
+                        if (!notif || typeof notif !== "object")
+                            continue;
+                        const properties = Object.assign({}, notif);
 
-                // Backwards compatibility for old notifications
-                if (properties.notificationId === undefined && properties.id !== undefined)
-                    properties.notificationId = properties.id;
+                        // Backwards compatibility for old notifications
+                        if (properties.notificationId === undefined && properties.id !== undefined)
+                            properties.notificationId = properties.id;
 
-                delete properties.id;
-                root.list.push(notifComp.createObject(root, properties));
+                        delete properties.id;
+                        const obj = notifComp.createObject(root, properties);
+                        if (obj)
+                            items.push(obj);
+                    }
+                    items.sort((a, b) => {
+                        const ta = a.time ? a.time.getTime() : 0;
+                        const tb = b.time ? b.time.getTime() : 0;
+                        return (isNaN(tb) ? 0 : tb) - (isNaN(ta) ? 0 : ta);
+                    });
+                }
+            } catch (e) {
+                console.warn("Notifs: failed to parse notifs.json:", e);
+            } finally {
+                root.list = items;
+                root.loaded = true;
             }
-            root.list.sort((a, b) => b.time - a.time);
-            root.loaded = true;
         }
         onLoadFailed: err => {
             if (err === FileViewError.FileNotFound) {

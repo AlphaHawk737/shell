@@ -1,3 +1,5 @@
+pragma ComponentBehavior: Bound
+
 import QtQuick
 import QtQuick.Effects
 import QtQuick.Layouts
@@ -6,8 +8,8 @@ import "../services"
 
 // Morphing top-left MPRIS Media Pill / Panel (mirrors top-right NotifButton for symmetry):
 //   - Rest page (expanded: false): compact 30px-tall pill showing animated equalizer bars + "PLAYING"/"PAUSED"
-//     (ZERO track title, artist, or album art leaked on the Rest screen!)
-//   - Unlock page (expanded: true): smoothly morphs into a sleek 286x70 translucent card with art, title,
+//     (ZERO track title, artist, or album art leaked or fetched on the Rest screen!)
+//   - Unlock page (expanded: true): smoothly morphs into a sleek 356x88 translucent card with art, title,
 //     artist, progress bar, and tactile controls.
 Item {
     id: root
@@ -40,7 +42,8 @@ Item {
         NumberAnimation { duration: 280; easing.type: Easing.OutCubic }
     }
 
-    width: expanded ? 356 : (compactRow.implicitWidth + 24)
+    property int maxCardWidth: 356
+    width: expanded ? maxCardWidth : (compactRow.implicitWidth + 24)
     height: expanded ? 88 : 30
 
     opacity: shouldShow ? 1.0 : 0.0
@@ -128,6 +131,10 @@ Item {
                         SequentialAnimation on height {
                             running: root.active && root.hasPlayer && root.isPlaying && !root.expanded
                             loops: Animation.Infinite
+                            onRunningChanged: {
+                                if (!running)
+                                    eqBar.height = 4;
+                            }
                             NumberAnimation {
                                 to: eqBar.index === 0 ? 11 : (eqBar.index === 1 ? 13 : 9)
                                 duration: eqBar.index === 0 ? 420 : (eqBar.index === 1 ? 340 : 480)
@@ -195,10 +202,13 @@ Item {
                 Image {
                     id: artImg
                     anchors.fill: parent
-                    source: root.player ? (root.player.trackArtUrl || "") : ""
+                    // Privacy & perf: never fetch remote album art while on the Rest screen or inactive
+                    source: (root.expanded && root.active && root.player) ? (root.player.trackArtUrl || "") : ""
+                    sourceSize.width: 116
+                    sourceSize.height: 116
                     fillMode: Image.PreserveAspectCrop
                     smooth: true
-                    mipmap: true
+                    mipmap: false
                     asynchronous: true
                     visible: false
                 }

@@ -1,14 +1,14 @@
 {
   "background": "/home/Aarnav/.config/quickshell/caelestia/modules/lock/custom/assets/bg-1080p.jpg",
   "backgroundMode": "wallpaper",
-  "blurStrength": 1.0,
+  "blurStrength": 1,
   "blurMax": 64,
-  "dimAmount": 0.0,
-  "activeDimAmount": 0.08,
+  "dimAmount": 0,
+  "activeDimAmount": 0,
   "clock24Hour": true,
   "userName": "Aarnav",
   "greeting": "Welcome back",
-  "idleResetSeconds": 18,
+  "idleResetSeconds": 20,
   "notifications": {
     "enabled": true,
     "showCriticalOnly": false,
@@ -65,5 +65,6 @@
       "sign in"
     ],
     "showRedactedPrivateCount": true
-  }
+  },
+  "useLoginName": true
 }

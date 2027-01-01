@@ -1,32 +1,64 @@
+pragma ComponentBehavior: Bound
+
 import QtQuick
 import QtQuick.Layouts
 import Quickshell
+import Quickshell.Io
 import "../services"
 
 // Faithful SilentSDDM bottom-right Power Menu:
-//   30x30 power button (radius 5, white@12% -> white@30% on hover/open)
-//   Opens upward frosted popup:
+//   30x30 power button (radius 5) opening upward frosted popup:
 //     - Suspend: instant click
-//     - Reboot / Power off: game-style hold-to-fill (900ms); releasing early smoothly drains back to 0.
+//     - Reboot / Power off: 900ms mouse hold OR keyboard 2-step confirm (Enter/Space)
 Item {
     id: root
 
     property bool open: false
     property bool previewMode: false
     property bool lockedOut: false
+    property string pendingKeyboardConfirmId: ""
 
+    signal toggleRequested()
+    signal closeRequested()
     signal actionTriggered(string label)
 
     implicitWidth: 30
     implicitHeight: 30
 
+    onOpenChanged: {
+        if (!open)
+            pendingKeyboardConfirmId = "";
+    }
+
+    Timer {
+        id: kbConfirmResetTimer
+        interval: 4000
+        onTriggered: root.pendingKeyboardConfirmId = ""
+    }
+
+    Process {
+        id: powerProc
+        property string activeLabel: ""
+        onExited: code => {
+            if (code !== 0)
+                root.actionTriggered(activeLabel + " failed (code " + code + ")");
+            activeLabel = "";
+        }
+    }
+
     function executeAction(label: string, cmd: var): void {
-        open = false;
+        pendingKeyboardConfirmId = "";
+        kbConfirmResetTimer.stop();
+        root.closeRequested();
         if (previewMode) {
             actionTriggered(label + " (preview only)");
             return;
         }
-        Quickshell.execDetached(cmd);
+        if (powerProc.running)
+            return;
+        powerProc.activeLabel = label;
+        powerProc.command = cmd;
+        powerProc.running = true;
     }
 
     Rectangle {
@@ -34,12 +66,12 @@ Item {
         anchors.bottom: triggerBtn.top
         anchors.bottomMargin: 8
         anchors.right: triggerBtn.right
-        width: 184
+        width: 196
         height: menuCol.implicitHeight + 10
         radius: 10
-        color: Qt.rgba(0.055, 0.067, 0.090, 0.62)
+        color: Qt.rgba(0.055, 0.067, 0.090, 0.72)
         border.width: 1
-        border.color: Qt.rgba(1, 1, 1, 0.22)
+        border.color: Qt.rgba(1, 1, 1, 0.24)
         clip: true
 
         opacity: root.open ? 1.0 : 0.0
@@ -84,6 +116,34 @@ Item {
                     property real holdProgress: 0.0
                     property bool holding: false
                     readonly property bool isDisabled: root.lockedOut && modelData.requiresHold
+                    readonly property bool isKbArmed: root.pendingKeyboardConfirmId === modelData.id
+
+                    activeFocusOnTab: root.open && !isDisabled
+                    Accessible.role: Accessible.MenuItem
+                    Accessible.name: isKbArmed ? ("Confirm " + modelData.label) : modelData.label
+                    border.width: activeFocus ? 1.5 : 0
+                    border.color: activeFocus ? Theme.primary : "transparent"
+
+                    function handleKeyboardActivate(): void {
+                        if (!root.open || isDisabled)
+                            return;
+                        if (!modelData.requiresHold || isKbArmed) {
+                            root.executeAction(modelData.label, modelData.cmd);
+                        } else {
+                            root.pendingKeyboardConfirmId = modelData.id;
+                            kbConfirmResetTimer.restart();
+                        }
+                    }
+                    Keys.onReturnPressed: handleKeyboardActivate()
+                    Keys.onSpacePressed: handleKeyboardActivate()
+
+                    Connections {
+                        target: root
+                        function onOpenChanged(): void {
+                            if (!root.open)
+                                rowRect.cancelHold();
+                        }
+                    }
 
                     Layout.fillWidth: true
                     height: 30
@@ -159,7 +219,7 @@ Item {
                         duration: Math.max(80, Math.round((1.0 - rowRect.holdProgress) * 900))
                         easing.type: Easing.Linear
                         onFinished: {
-                            if (rowRect.holding && rowRect.holdProgress >= 0.999) {
+                            if (root.open && !rowRect.isDisabled && rowRect.holding && rowRect.holdProgress >= 0.999) {
                                 rowRect.holding = false;
                                 rowRect.holdProgress = 0;
                                 root.executeAction(modelData.label, modelData.cmd);
@@ -354,8 +414,8 @@ Item {
                     MouseArea {
                         id: itemMouse
                         anchors.fill: parent
-                        enabled: !rowRect.isDisabled
-                        hoverEnabled: !rowRect.isDisabled
+                        enabled: root.open && !rowRect.isDisabled
+                        hoverEnabled: root.open && !rowRect.isDisabled
                         cursorShape: rowRect.isDisabled ? Qt.ForbiddenCursor : Qt.PointingHandCursor
 
                         onPressed: {
@@ -392,9 +452,14 @@ Item {
         id: triggerBtn
         anchors.fill: parent
         radius: 5
-        color: Qt.rgba(0.055, 0.067, 0.090, root.open || triggerMouse.containsMouse ? 0.62 : 0.42)
-        border.width: 1
-        border.color: Qt.rgba(1, 1, 1, root.open || triggerMouse.containsMouse ? 0.34 : 0.22)
+        activeFocusOnTab: true
+        Accessible.role: Accessible.Button
+        Accessible.name: "Power menu"
+        Keys.onReturnPressed: root.toggleRequested()
+        Keys.onSpacePressed: root.toggleRequested()
+        color: Qt.rgba(0.055, 0.067, 0.090, root.open || triggerMouse.containsMouse || activeFocus ? 0.68 : 0.58)
+        border.width: activeFocus ? 1.5 : 1
+        border.color: activeFocus ? Theme.primary : Qt.rgba(1, 1, 1, root.open || triggerMouse.containsMouse ? 0.34 : 0.24)
         scale: triggerMouse.pressed ? 0.92 : 1.0
 
         Behavior on color { ColorAnimation { duration: 180; easing.type: Easing.OutCubic } }
@@ -425,7 +490,7 @@ Item {
             anchors.fill: parent
             hoverEnabled: true
             cursorShape: Qt.PointingHandCursor
-            onClicked: root.open = !root.open
+            onClicked: root.toggleRequested()
         }
     }
 }

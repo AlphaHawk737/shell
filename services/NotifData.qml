@@ -128,18 +128,22 @@ QtObject {
 
         function onSummaryChanged(): void {
             notif.summary = notif.notification.summary;
+            Notifs.notifyContentChanged();
         }
 
         function onBodyChanged(): void {
             notif.body = notif.notification.body;
+            Notifs.notifyContentChanged();
         }
 
         function onAppIconChanged(): void {
             notif.appIcon = notif.notification.appIcon;
+            Notifs.notifyContentChanged();
         }
 
         function onAppNameChanged(): void {
             notif.appName = notif.notification.appName;
+            Notifs.notifyContentChanged();
         }
 
         function onImageChanged(): void {
@@ -153,6 +157,7 @@ QtObject {
 
         function onUrgencyChanged(): void {
             notif.urgency = notif.notification.urgency;
+            Notifs.notifyContentChanged();
         }
 
         function onResidentChanged(): void {
@@ -219,6 +224,8 @@ QtObject {
             Notifs.list = Notifs.list.filter(n => n !== this);
             notification?.dismiss();
             destroy();
+        } else {
+            Notifs.notifyContentChanged();
         }
     }
 

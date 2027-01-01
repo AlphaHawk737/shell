@@ -20,17 +20,24 @@ ConnectedRect {
     property alias validate: input.validate
     property alias validator: input.validator
     property bool smallField
+    property bool _dirty: false
     readonly property alias field: input
 
     signal valueEdited(value: string)
     signal editingFinished(value: string)
 
     function clear(): void {
+        _dirty = false;
         input.clear();
     }
 
+    onValueChanged: {
+        if (!_dirty && !input.activeFocus)
+            input.text = value;
+    }
+
     Component.onDestruction: {
-        if (value !== input.text)
+        if (_dirty && root.enabled && value !== input.text)
             editingFinished(input.text);
     }
 
@@ -61,12 +68,12 @@ ConnectedRect {
 
             StyledText {
                 Layout.fillWidth: true
-                visible: root.subtext
+                visible: root.subtext.length > 0
                 text: input.isError && root.errorText ? root.errorText : root.subtext
                 color: input.isError && root.errorText ? Colours.palette.m3error : Colours.palette.m3outline
                 font: Tokens.font.label.small
                 elide: Text.ElideRight
-                animate: root.errorText
+                animate: root.errorText.length > 0
             }
         }
 
@@ -78,10 +85,18 @@ ConnectedRect {
             Layout.alignment: Qt.AlignVCenter
             verticalPadding: Tokens.padding.small
 
-            text: root.value
+            Component.onCompleted: text = root.value
 
-            onTextEdited: root.valueEdited(text)
-            onEditingFinished: root.editingFinished(text)
+            onTextEdited: {
+                root._dirty = true;
+                root.valueEdited(text);
+            }
+            onEditingFinished: {
+                const wasDirty = root._dirty;
+                root._dirty = false;
+                if (wasDirty)
+                    root.editingFinished(text);
+            }
         }
     }
 }

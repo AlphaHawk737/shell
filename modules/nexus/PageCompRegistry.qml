@@ -155,6 +155,12 @@ QtObject {
                 Component {
                     LockNotifFilters {}
                 }
+                Component {
+                    LockWallpaperSelect {}
+                }
+                Component {
+                    LockWallpaperCategory {}
+                }
             }
         },
         Component {

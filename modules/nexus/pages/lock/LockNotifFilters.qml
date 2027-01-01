@@ -29,19 +29,30 @@ PageBase {
         required property string placeholder
         property bool first: false
 
+        property string feedbackText: ""
+        property bool confirmReset: false
+
+        Timer {
+            id: resetTimer
+            interval: 4000
+            onTriggered: section.confirmReset = false
+        }
+
         function addItem(raw: string): void {
             const val = (raw || "").trim().toLowerCase();
             if (!val)
                 return;
             const next = (section.items || []).slice();
             if (next.indexOf(val) !== -1) {
+                section.feedbackText = Tr.tr("Already in list");
                 addInput.clear();
                 return;
             }
+            section.feedbackText = "";
             next.push(val);
             const notifsPatch = ({});
             notifsPatch[section.configKey] = next;
-            LockServices.Theme.updateConfig({ notifications: notifsPatch });
+            LockServices.Theme.updateConfig({ notifications: notifsPatch }, false);
             addInput.clear();
         }
 
@@ -52,13 +63,20 @@ PageBase {
             next.splice(idx, 1);
             const notifsPatch = ({});
             notifsPatch[section.configKey] = next;
-            LockServices.Theme.updateConfig({ notifications: notifsPatch });
+            LockServices.Theme.updateConfig({ notifications: notifsPatch }, false);
         }
 
         function resetSection(): void {
+            if (!section.confirmReset) {
+                section.confirmReset = true;
+                resetTimer.restart();
+                return;
+            }
+            resetTimer.stop();
+            section.confirmReset = false;
             const notifsPatch = ({});
             notifsPatch[section.configKey] = (section.defaultItems || []).slice();
-            LockServices.Theme.updateConfig({ notifications: notifsPatch });
+            LockServices.Theme.updateConfig({ notifications: notifsPatch }, false);
         }
 
         Layout.fillWidth: true
@@ -94,7 +112,7 @@ PageBase {
             TextButton {
                 type: TextButton.Text
                 isRound: true
-                text: Tr.tr("Reset")
+                text: section.confirmReset ? Tr.tr("Confirm?") : Tr.tr("Reset")
                 onClicked: section.resetSection()
             }
         }
@@ -133,7 +151,7 @@ PageBase {
                         type: IconButton.Text
                         isRound: true
                         icon: "close"
-                        inactiveOnColour: Colours.palette.m3error
+                        inactiveOnColour: Colours.palette.m3onSurfaceVariant
                         font: Tokens.font.icon.medium
                         label.fill: 0
                         onClicked: section.removeItem(entryRow.index)
@@ -163,7 +181,8 @@ PageBase {
 
                     Layout.fillWidth: true
                     verticalPadding: Tokens.padding.small
-                    placeholderText: section.placeholder
+                    placeholderText: section.feedbackText.length > 0 ? section.feedbackText : section.placeholder
+                    onTextEdited: section.feedbackText = ""
                     onAccepted: section.addItem(text)
                 }
 
@@ -190,7 +209,7 @@ PageBase {
             Layout.bottomMargin: Tokens.spacing.small
             Layout.leftMargin: Tokens.padding.small
             Layout.rightMargin: Tokens.padding.small
-            text: Tr.tr("Matching is case-insensitive. Private apps are always hidden when enabled; private keywords match whole words and block sensitive content even in safe apps.")
+            text: Tr.tr("Matching is exact and case-insensitive. Priority: private keywords > private apps > safe apps. Both app name and icon name are checked.")
             color: Colours.palette.m3outline
             font: Tokens.font.label.small
             wrapMode: Text.WordWrap
@@ -212,7 +231,7 @@ PageBase {
             configKey: "privateApps"
             items: LockServices.Theme.privateApps
             defaultItems: LockServices.Theme.defaultPrivateApps
-            placeholder: Tr.tr("Add private app name (e.g. slack)")
+            placeholder: Tr.tr("Add private app name (e.g. teams)")
         }
 
         FilterListSection {
